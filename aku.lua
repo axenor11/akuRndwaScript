@@ -1,4 +1,4 @@
-# akuRndwaScript
+--akuRndwaScript
 
 
 local Players = game:GetService("Players")
