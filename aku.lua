@@ -1939,7 +1939,7 @@ for i, b in ipairs(mainButtons) do b.LayoutOrder = i end
 --####################################################################
 
 GiveTag("Aku_http")
-TagTitle("Aku_http", "SexKrnaHai")
+TagTitle("Aku_http", "Sexy boy")
 
 -- Example (# hatao to chalu):
 -- GiveTag("dost_ka_username")
