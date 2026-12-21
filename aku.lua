@@ -1,4 +1,9 @@
 local Players = game:GetService("Players")
+local player = Players.LocalPlayer
+
+player.CameraMaxZoomDistance = 10000
+player.CameraMinZoomDistance = 0.5
+local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local TextChatService = game:GetService("TextChatService")
@@ -36,10 +41,9 @@ local joinTime = os.time()
 local currentFps = 0
 local frozen = false
 
-----------------------------------------------------------------
 -- OWNER LIST + FUNCTIONS
 -- Script ke last me:  GiveOwner("username")  /  RemoveOwner("username")
-----------------------------------------------------------------
+
 local owners = { [OWNER_NAME] = true }
 
 local function isOwner(p)
@@ -56,9 +60,8 @@ local function RemoveOwner(name)
 	if name ~= OWNER_NAME then owners[name] = nil end
 end
 
-----------------------------------------------------------------
 -- Helpers
-----------------------------------------------------------------
+
 local function trim(s)
 	return (tostring(s):gsub("^%s+", ""):gsub("%s+$", ""))
 end
@@ -145,11 +148,10 @@ local function waitPlayerPosition(p, timeout)
 	return nil
 end
 
-----------------------------------------------------------------
--- SMOOTH TELEPORT
--- Player 0.15 - 0.45 sec me udta hua jaata hai, raste me objects se atakta nahi,
--- aur pahunchne ke baad character camera ke samne (aage) dekhta hai.
-----------------------------------------------------------------
+-- SMOOTH TELEPORT (ab instant bhi ho sakta hai)
+-- duration = nil -> smooth (0.15 - 0.45 sec)
+-- instant = true -> turant set, koi tween nahi
+
 local moveToken = 0
 local currentTween = nil
 local noclipSaved = {}
@@ -177,7 +179,7 @@ local function findSafeSpot(pos, char)
 	return pos
 end
 
-local function teleportTo(position, duration)
+local function teleportTo(position, duration, instant)
 	local root, char = getRoot()
 	if not root then return end
 
@@ -187,7 +189,11 @@ local function teleportTo(position, duration)
 
 	position = findSafeSpot(position, char)
 	local dist = (position - root.Position).Magnitude
-	duration = duration or math.clamp(0.15 + dist / 3000, 0.15, 0.45)
+	if instant then
+		duration = 0
+	else
+		duration = duration or math.clamp(0.15 + dist / 3000, 0.15, 0.45)
+	end
 	local target = CFrame.lookAt(position, position + faceDirection())
 
 	for _, d in ipairs(char:GetDescendants()) do
@@ -198,6 +204,18 @@ local function teleportTo(position, duration)
 	end
 	root.Anchored = true
 	root.AssemblyLinearVelocity = Vector3.zero
+
+	if instant then
+		-- Turant set karo, tween ke bina
+		root.CFrame = target
+		for d in pairs(noclipSaved) do
+			if d.Parent then d.CanCollide = true end
+			noclipSaved[d] = nil
+		end
+		root.Anchored = frozen
+		root.AssemblyLinearVelocity = Vector3.zero
+		return
+	end
 
 	local tw = TweenService:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { CFrame = target })
 	currentTween = tw
@@ -270,16 +288,14 @@ local function parseCoords(text)
 	return nil
 end
 
-----------------------------------------------------------------
 -- Functions jo tum script ke LAST me likhoge (definitions neeche hain)
-----------------------------------------------------------------
+
 local playerbanned
 local GiveTag, RemoveTag, TagTitle, TagBgColor, TagTextColor, TagEffectColor
 local TagParticle, TagShape, TagFont, TagEffect
 
-----------------------------------------------------------------
 -- BAN FUNCTION
-----------------------------------------------------------------
+
 do
 	local BAN_TITLE = "YOU ARE BANNED"
 	local BAN_MESSAGE = "You have been banned from this game.\nIf you think this is a mistake, you can appeal by messaging aku.lua on Instagram or Discord."
@@ -382,9 +398,8 @@ do
 	end
 end
 
-----------------------------------------------------------------
 -- ScreenGui + Com. button + FPS label + coordinate label
-----------------------------------------------------------------
+
 local gui = Instance.new("ScreenGui")
 gui.Name = "AkuGui"
 gui.IgnoreGuiInset = true
@@ -436,9 +451,8 @@ coordLabel.FontFace = BOLD
 coordLabel.Visible = false
 coordLabel.Parent = gui
 
-----------------------------------------------------------------
 -- UI builders
-----------------------------------------------------------------
+
 local function styleButton(btn)
 	btn.BackgroundColor3 = BLACK
 	btn.BackgroundTransparency = 0.5
@@ -691,9 +705,8 @@ local function createPanel(titleText, w, h, opts)
 	return obj
 end
 
-----------------------------------------------------------------
 -- Panels
-----------------------------------------------------------------
+
 local main = createPanel("Commandes", 260, 420, { search = true, minimize = true })
 local tpPanel = createPanel("Teleport", 260, 380, { dx = -30, dy = -20 })
 local envPanel = createPanel("Environment", 280, 560, { dx = 30, dy = -20 })
@@ -706,14 +719,17 @@ local function regMain(btn)
 	return btn
 end
 
--- Com. dabane se panel hamesha screen ke bich me aata hai (khula ho tab bhi)
+-- Com. dabane se panel toggle ho: khula ho to band, band ho to bich me kholo
 comButton.MouseButton1Click:Connect(function()
-	main.open(true)
+	if main.frame.Visible then
+		main.close()
+	else
+		main.open(true)
+	end
 end)
 
-----------------------------------------------------------------
 -- Keybind system
-----------------------------------------------------------------
+
 local binds = {}
 local listening = nil
 
@@ -765,9 +781,8 @@ UIS.InputEnded:Connect(function(input)
 	end
 end)
 
-----------------------------------------------------------------
 -- TELEPORT panel
-----------------------------------------------------------------
+
 do
 	local function getMousePoint()
 		local root, char = getRoot()
@@ -831,7 +846,7 @@ do
 	local goBox = addBox(tpPanel.scroll, "Go to: 0 0 0", "")
 	local function goTo()
 		local v = parseCoords(goBox.Text)
-		if v then teleportTo(v) end
+		if v then teleportTo(v, nil, true) end
 	end
 	goBox.FocusLost:Connect(function(enter)
 		if enter then goTo() end
@@ -841,9 +856,8 @@ do
 	regMain(addButton(main.scroll, "Teleport", function() tpPanel.toggle() end))
 end
 
-----------------------------------------------------------------
 -- Invisicam + Show FPS
-----------------------------------------------------------------
+
 regMain((addToggle(main.scroll, "Invisicam", true, function(on)
 	player.DevCameraOcclusionMode = on
 		and Enum.DevCameraOcclusionMode.Invisicam
@@ -879,9 +893,8 @@ regMain((addToggle(main.scroll, "Show FPS", false, function(on)
 	fpsLabel.Visible = on
 end)))
 
-----------------------------------------------------------------
 -- ENVIRONMENT panel (graphics, skybox, fog, time)
-----------------------------------------------------------------
+
 do
 	local envOrig = {
 		ClockTime = Lighting.ClockTime,
@@ -1155,9 +1168,8 @@ do
 	regMain(addButton(main.scroll, "Environment", function() envPanel.toggle() end))
 end
 
-----------------------------------------------------------------
 -- TAG SYSTEM (functions neeche, calls script ke last me)
-----------------------------------------------------------------
+
 do
 	local tagEnabled = true
 	local tagCfg = {}   -- [username lower] = config
@@ -1311,7 +1323,7 @@ do
 		cb.MouseButton1Click:Connect(function()
 			if p == player then return end
 			local pos = playerPosition(p)
-			if pos then teleportTo(pos + Vector3.new(3, 2, 0)) end
+			if pos then teleportTo(pos + Vector3.new(3, 2, 0), nil, true) end
 		end)
 
 		built[p] = {
@@ -1430,9 +1442,8 @@ do
 	end
 end
 
-----------------------------------------------------------------
 -- SERVER STATUS panel
-----------------------------------------------------------------
+
 do
 	local function fmt(sec)
 		sec = math.max(0, math.floor(sec))
@@ -1478,11 +1489,10 @@ do
 	end))
 end
 
-----------------------------------------------------------------
 -- OWNER COMMANDS (sirf owners ki chalti hain, partial naam chalta hai)
 -- !bring / !kick / !friz(!freaze) / !unfriz(!unfreaze) / !rs / !rjt  naam ya all
 -- Owner ke commands un sabke chat me hide ho jaate hain jinke paas ye script hai.
-----------------------------------------------------------------
+
 local ownerNames = {}
 local isOwnerCmdText
 local broadcastPos
@@ -1518,7 +1528,7 @@ do
 	local ownerActions = {
 		bring = function(sender)
 			local pos = ownerPosition(sender)
-			if pos then teleportTo(pos + Vector3.new(3, 2, 0)) end
+			if pos then teleportTo(pos + Vector3.new(3, 2, 0), nil, true) end
 		end,
 		kick = function()
 			player:Kick("You were removed by an owner")
@@ -1602,9 +1612,8 @@ do
 	end
 end
 
-----------------------------------------------------------------
 -- Mute + owner commands chat se hide
-----------------------------------------------------------------
+
 local mutedUsers = {}
 
 local function setMuted(target, state)
@@ -1635,9 +1644,8 @@ if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
 	end
 end
 
-----------------------------------------------------------------
 -- View / Unview
-----------------------------------------------------------------
+
 local viewing = nil
 
 local function applyView()
@@ -1669,9 +1677,8 @@ do
 	end)
 end
 
-----------------------------------------------------------------
 -- Hide / Unhide player (sirf tumhari screen pe)
-----------------------------------------------------------------
+
 local hiddenPlayers = {}
 local hidePlayer, unhidePlayer
 
@@ -1749,9 +1756,8 @@ do
 	end)
 end
 
-----------------------------------------------------------------
 -- HP / WalkSpeed / JumpPower (apne character pe, respawn ke baad bhi lagta hai)
-----------------------------------------------------------------
+
 local persist = { hp = nil, ws = nil, jp = nil }
 
 local function parseValue(q, allowInf)
@@ -1860,11 +1866,10 @@ local function showCoords()
 	end)
 end
 
-----------------------------------------------------------------
 -- Chat commands (apne liye) + search bar se bhi chalte hain
 -- Chat me "!" zaroori hai. Search bar (F5) me "!" ke bina bhi chalte hain.
 -- Search bar ki self-commands chat me kabhi nahi jaati.
-----------------------------------------------------------------
+
 local runSearchCommand
 
 do
@@ -1895,16 +1900,16 @@ do
 		-- !to 0 0 0  -> coordinates | !to naam -> player (door ho tab bhi)
 		if q:match("^[%-%d%.%s,]+$") then
 			local v = parseCoords(q)
-			if v then teleportTo(v) return end
+			if v then teleportTo(v, nil, true) return end
 		end
 		local t = findPlayer(q)
 		if not t then return end
 		local pos = waitPlayerPosition(t, 1.5)
-		if pos then teleportTo(pos + Vector3.new(3, 2, 0)) end
+		if pos then teleportTo(pos + Vector3.new(3, 2, 0), nil, true) end
 	end
 	commands["goto"] = function(q)
 		local v = parseCoords(q)
-		if v then teleportTo(v) end
+		if v then teleportTo(v, nil, true) end
 	end
 	commands.mute = function(q)
 		local t = findPlayer(q)
@@ -2054,9 +2059,8 @@ do
 	end)
 end
 
-----------------------------------------------------------------
 -- CHAT COMMANDS panel (list)
-----------------------------------------------------------------
+
 do
 	local function header(text) addSection(cmdPanel.scroll, text) end
 
@@ -2104,9 +2108,8 @@ do
 	regMain(addButton(main.scroll, "Chat Commands", function() cmdPanel.toggle() end))
 end
 
-----------------------------------------------------------------
 -- Main panel ke buttons A-Z order me
-----------------------------------------------------------------
+
 table.sort(mainButtons, function(a, b) return a.Name:lower() < b.Name:lower() end)
 for i, b in ipairs(mainButtons) do b.LayoutOrder = i end
 
