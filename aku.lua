@@ -1,6 +1,3 @@
---akuRndwaScript
-
-
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
@@ -21,18 +18,43 @@ local WHITE = Color3.new(1, 1, 1)
 local BOLD_ITALIC = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Bold, Enum.FontStyle.Italic)
 local BOLD = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
 
+local isTouch = UIS.TouchEnabled and not UIS.KeyboardEnabled
+
 local MAX_TP_DISTANCE = 1000
-local TP_HOLD_DELAY = 0.35 -- F hold karne ke itni der baad lagatar TP shuru
-local TP_REPEAT = 0.08     -- lagatar TP me har kitni der baad (chhota = fast)
+local TP_TAP_TIME = 0.3     -- F ek baar dabane pe TP me kitna time (sec)
+local TP_HOLD_TIME = 0.18   -- F hold karne pe har TP ka time
+local TP_HOLD_DELAY = 0.35  -- F hold karne ke itni der baad lagatar TP shuru
+local TP_REPEAT = 0.2       -- lagatar TP me har kitni der baad
 
 local TAG_NEAR_DISTANCE = 80
 local TAG_H = 30
 local CIRCLE_SIZE = 28
 
-local OWNER_NAME = "aku_http" -- owner commands sirf is account ki chalti hain
+local OWNER_NAME = "aku_http" -- main owner (ye kabhi hat nahi sakta)
 
 local joinTime = os.time()
 local currentFps = 0
+local frozen = false
+
+----------------------------------------------------------------
+-- OWNER LIST + FUNCTIONS
+-- Script ke last me:  GiveOwner("username")  /  RemoveOwner("username")
+----------------------------------------------------------------
+local owners = { [OWNER_NAME] = true }
+
+local function isOwner(p)
+	return owners[p.Name:lower()] == true
+end
+
+local function GiveOwner(name)
+	name = tostring(name):gsub("^%s+", ""):gsub("%s+$", ""):lower()
+	if name ~= "" then owners[name] = true end
+end
+
+local function RemoveOwner(name)
+	name = tostring(name):gsub("^%s+", ""):gsub("%s+$", ""):lower()
+	if name ~= OWNER_NAME then owners[name] = nil end
+end
 
 ----------------------------------------------------------------
 -- Helpers
@@ -41,7 +63,7 @@ local function trim(s)
 	return (tostring(s):gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
--- Drag + screen ke andar hi rakhta hai (panel kabhi screen se bahar nahi jayega)
+-- Panel kahin bhi le ja sakte ho (screen ke bahar bhi). Wapas lane ke liye "Com." dabao.
 local function makeDraggable(handle, frame)
 	local dragging, dragStart, startAbs = false, nil, nil
 	handle.InputBegan:Connect(function(input)
@@ -57,11 +79,7 @@ local function makeDraggable(handle, frame)
 		if input.UserInputType == Enum.UserInputType.MouseMovement
 			or input.UserInputType == Enum.UserInputType.Touch then
 			local d = input.Position - dragStart
-			local vp = workspace.CurrentCamera.ViewportSize
-			local fs = frame.AbsoluteSize
-			local x = math.clamp(startAbs.X + d.X, 0, math.max(vp.X - fs.X, 0))
-			local y = math.clamp(startAbs.Y + d.Y, 0, math.max(vp.Y - fs.Y, 0))
-			frame.Position = UDim2.fromOffset(x, y)
+			frame.Position = UDim2.fromOffset(startAbs.X + d.X, startAbs.Y + d.Y)
 		end
 	end)
 	UIS.InputEnded:Connect(function(input)
@@ -104,12 +122,96 @@ local function getHumanoid()
 	return char and char:FindFirstChildOfClass("Humanoid")
 end
 
-local function teleportTo(position)
-	local root = getRoot()
+-- Kisi bhi player ki position (door wale ke liye bhi try karta hai)
+local function playerPosition(p)
+	local ch = p.Character
+	if not ch then return nil end
+	local r = ch:FindFirstChild("HumanoidRootPart")
+	if r then return r.Position end
+	if ch:FindFirstChildWhichIsA("BasePart") then
+		local ok, cf = pcall(function() return ch:GetPivot() end)
+		if ok then return cf.Position end
+	end
+	return nil
+end
+
+local function waitPlayerPosition(p, timeout)
+	local t0 = os.clock()
+	repeat
+		local pos = playerPosition(p)
+		if pos then return pos end
+		task.wait(0.1)
+	until os.clock() - t0 > timeout
+	return nil
+end
+
+----------------------------------------------------------------
+-- SMOOTH TELEPORT
+-- Player 0.15 - 0.45 sec me udta hua jaata hai, raste me objects se atakta nahi,
+-- aur pahunchne ke baad character camera ke samne (aage) dekhta hai.
+----------------------------------------------------------------
+local moveToken = 0
+local currentTween = nil
+local noclipSaved = {}
+
+local function faceDirection()
+	local cam = workspace.CurrentCamera
+	local look = cam.CFrame.LookVector
+	local flat = Vector3.new(look.X, 0, look.Z)
+	if flat.Magnitude < 0.01 then flat = Vector3.new(0, 0, -1) end
+	return flat.Unit
+end
+
+-- Agar destination kisi object ke andar ho to thoda upar utha deta hai
+local function findSafeSpot(pos, char)
+	local params = OverlapParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { char }
+	params.RespectCanCollide = true
+	for i = 0, 12 do
+		local p = pos + Vector3.new(0, i * 2, 0)
+		if #workspace:GetPartBoundsInBox(CFrame.new(p), Vector3.new(2.5, 4.5, 2), params) == 0 then
+			return p
+		end
+	end
+	return pos
+end
+
+local function teleportTo(position, duration)
+	local root, char = getRoot()
 	if not root then return end
-	local rotation = root.CFrame - root.CFrame.Position
-	root.CFrame = CFrame.new(position) * rotation
+
+	moveToken += 1
+	local my = moveToken
+	if currentTween then currentTween:Cancel() end
+
+	position = findSafeSpot(position, char)
+	local dist = (position - root.Position).Magnitude
+	duration = duration or math.clamp(0.15 + dist / 3000, 0.15, 0.45)
+	local target = CFrame.lookAt(position, position + faceDirection())
+
+	for _, d in ipairs(char:GetDescendants()) do
+		if d:IsA("BasePart") and d.CanCollide then
+			noclipSaved[d] = true
+			d.CanCollide = false
+		end
+	end
+	root.Anchored = true
 	root.AssemblyLinearVelocity = Vector3.zero
+
+	local tw = TweenService:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { CFrame = target })
+	currentTween = tw
+	tw.Completed:Connect(function()
+		if my ~= moveToken then return end
+		currentTween = nil
+		for d in pairs(noclipSaved) do
+			if d.Parent then d.CanCollide = true end
+			noclipSaved[d] = nil
+		end
+		root.Anchored = frozen
+		root.AssemblyLinearVelocity = Vector3.zero
+	end)
+	tw:Play()
 end
 
 local function respawn()
@@ -231,7 +333,7 @@ do
 			m.Text = BAN_MESSAGE
 			m.TextColor3 = Color3.fromRGB(210, 210, 210)
 			m.TextWrapped = true
-			m.TextSize = 22
+			m.TextSize = isTouch and 16 or 22
 			m.FontFace = BOLD
 			m.Parent = bg
 
@@ -294,27 +396,27 @@ local comButton = Instance.new("TextButton")
 comButton.Name = "ComButton"
 comButton.AnchorPoint = Vector2.new(1, 0)
 comButton.Position = UDim2.new(1, -12, 0, 12)
-comButton.Size = UDim2.fromOffset(90, 36)
+comButton.Size = isTouch and UDim2.fromOffset(70, 30) or UDim2.fromOffset(90, 36)
 comButton.BackgroundColor3 = BLACK
 comButton.BorderSizePixel = 0
 comButton.AutoButtonColor = false
 comButton.Text = "Com."
 comButton.TextColor3 = WHITE
-comButton.TextSize = 20
+comButton.TextSize = isTouch and 16 or 20
 comButton.FontFace = BOLD
 comButton.Parent = gui
 
 local fpsLabel = Instance.new("TextLabel")
 fpsLabel.Name = "FpsLabel"
 fpsLabel.AnchorPoint = Vector2.new(1, 0)
-fpsLabel.Position = UDim2.new(1, -110, 0, 12)
-fpsLabel.Size = UDim2.fromOffset(84, 36)
+fpsLabel.Position = isTouch and UDim2.new(1, -92, 0, 12) or UDim2.new(1, -110, 0, 12)
+fpsLabel.Size = isTouch and UDim2.fromOffset(70, 30) or UDim2.fromOffset(84, 36)
 fpsLabel.BackgroundColor3 = BLACK
 fpsLabel.BackgroundTransparency = 0.3
 fpsLabel.BorderSizePixel = 0
 fpsLabel.Text = "FPS 0"
 fpsLabel.TextColor3 = WHITE
-fpsLabel.TextSize = 18
+fpsLabel.TextSize = isTouch and 15 or 18
 fpsLabel.FontFace = BOLD
 fpsLabel.Visible = false
 fpsLabel.Parent = gui
@@ -323,13 +425,13 @@ local coordLabel = Instance.new("TextLabel")
 coordLabel.Name = "CoordLabel"
 coordLabel.AnchorPoint = Vector2.new(0.5, 0)
 coordLabel.Position = UDim2.new(0.5, 0, 0, 60)
-coordLabel.Size = UDim2.fromOffset(320, 40)
+coordLabel.Size = UDim2.fromOffset(isTouch and 260 or 320, 40)
 coordLabel.BackgroundColor3 = BLACK
 coordLabel.BackgroundTransparency = 0.3
 coordLabel.BorderSizePixel = 0
 coordLabel.Text = ""
 coordLabel.TextColor3 = WHITE
-coordLabel.TextSize = 20
+coordLabel.TextSize = isTouch and 16 or 20
 coordLabel.FontFace = BOLD
 coordLabel.Visible = false
 coordLabel.Parent = gui
@@ -342,7 +444,7 @@ local function styleButton(btn)
 	btn.BackgroundTransparency = 0.5
 	btn.BorderSizePixel = 0
 	btn.TextColor3 = WHITE
-	btn.TextSize = 16
+	btn.TextSize = isTouch and 14 or 16
 	btn.FontFace = BOLD
 	local stroke = Instance.new("UIStroke")
 	stroke.Color = WHITE
@@ -368,7 +470,7 @@ end
 local function addButton(parent, text, callback, h)
 	local btn = Instance.new("TextButton")
 	btn.Name = text
-	btn.Size = UDim2.new(1, 0, 0, h or 38)
+	btn.Size = UDim2.new(1, 0, 0, h or (isTouch and 34 or 38))
 	btn.AutoButtonColor = false
 	btn.Text = text
 	btn.Parent = parent
@@ -411,6 +513,8 @@ local function addSection(parent, text)
 	l.TextSize = 13
 	l.FontFace = BOLD
 	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.TextWrapped = true
+	l.AutomaticSize = Enum.AutomaticSize.Y
 	l.Parent = parent
 	return l
 end
@@ -428,14 +532,22 @@ local function addRow(parent)
 	return l
 end
 
--- Panel: AnchorPoint (0,0) hai, isliye minimize karne pe upar-left corner wahi rehta hai.
--- open() hamesha screen ke bich me kholta hai.
+-- Panel: upar-left corner fix rehta hai (minimize pe jagah nahi badalti).
+-- Mobile pe screen ke hisaab se chhota ho jaata hai.
 local function createPanel(titleText, w, h, opts)
 	opts = opts or {}
+	local curW, curH = w, h
+
+	local function fit()
+		local vp = workspace.CurrentCamera.ViewportSize
+		curW = math.min(w, vp.X * 0.92)
+		curH = math.min(h, vp.Y * 0.85)
+	end
+	fit()
 
 	local frame = Instance.new("Frame")
 	frame.AnchorPoint = Vector2.new(0, 0)
-	frame.Size = UDim2.fromOffset(w, h)
+	frame.Size = UDim2.fromOffset(curW, curH)
 	frame.BackgroundColor3 = BLACK
 	frame.BackgroundTransparency = 0.3
 	frame.BorderSizePixel = 0
@@ -460,7 +572,7 @@ local function createPanel(titleText, w, h, opts)
 	titleLbl.BackgroundTransparency = 1
 	titleLbl.Text = titleText
 	titleLbl.TextColor3 = WHITE
-	titleLbl.TextSize = 22
+	titleLbl.TextSize = isTouch and 18 or 22
 	titleLbl.FontFace = BOLD_ITALIC
 	titleLbl.Parent = titleBar
 
@@ -500,7 +612,7 @@ local function createPanel(titleText, w, h, opts)
 	local searchBox
 	local scrollTop = 0
 	if opts.search then
-		searchBox = addBox(body, "Search  /  command (F5)", "", 30)
+		searchBox = addBox(body, isTouch and "Search / command" or "Search  /  command (F5)", "", 30)
 		searchBox.Position = UDim2.fromOffset(12, 4)
 		searchBox.Size = UDim2.new(1, -28, 0, 30)
 		scrollTop = 40
@@ -532,9 +644,13 @@ local function createPanel(titleText, w, h, opts)
 	local obj = { frame = frame, scroll = scroll, body = body, searchBox = searchBox }
 
 	function obj.center()
+		fit()
 		local vp = workspace.CurrentCamera.ViewportSize
-		local x = math.clamp((vp.X - w) / 2 + (opts.dx or 0), 0, math.max(vp.X - w, 0))
-		local y = math.clamp((vp.Y - h) / 2 + (opts.dy or 0), 0, math.max(vp.Y - h, 0))
+		local dx = isTouch and 0 or (opts.dx or 0)
+		local dy = isTouch and 0 or (opts.dy or 0)
+		local x = math.clamp((vp.X - curW) / 2 + dx, 0, math.max(vp.X - curW, 0))
+		local y = math.clamp((vp.Y - curH) / 2 + dy, 0, math.max(vp.Y - curH, 0))
+		frame.Size = UDim2.fromOffset(curW, curH)
 		frame.Position = UDim2.fromOffset(x, y)
 	end
 
@@ -543,7 +659,7 @@ local function createPanel(titleText, w, h, opts)
 	function obj.setMinimized(m)
 		minimized = m
 		body.Visible = not m
-		frame.Size = UDim2.fromOffset(w, m and 44 or h)
+		frame.Size = UDim2.fromOffset(curW, m and 44 or curH)
 		if minBtn then minBtn.Text = m and "+" or "-" end
 	end
 
@@ -557,10 +673,11 @@ local function createPanel(titleText, w, h, opts)
 	local closeBtn = smallBtn("X", -8)
 	closeBtn.MouseButton1Click:Connect(function() frame.Visible = false end)
 
-	function obj.open()
-		if frame.Visible then return end
-		obj.setMinimized(false)
+	-- force = true: khula ho tab bhi screen ke bich me wapas le aata hai
+	function obj.open(force)
+		if frame.Visible and not force then return end
 		obj.center()
+		obj.setMinimized(false)
 		frame.Visible = true
 	end
 	function obj.close()
@@ -589,8 +706,9 @@ local function regMain(btn)
 	return btn
 end
 
+-- Com. dabane se panel hamesha screen ke bich me aata hai (khula ho tab bhi)
 comButton.MouseButton1Click:Connect(function()
-	main.toggle() -- hamesha screen ke bich me khulta hai
+	main.open(true)
 end)
 
 ----------------------------------------------------------------
@@ -665,11 +783,11 @@ do
 		return result.Position + Vector3.new(0, 3, 0), root
 	end
 
-	local function mouseTP()
+	local function mouseTP(duration)
 		local point, root = getMousePoint()
 		if not point then return end
 		if (point - root.Position).Magnitude > MAX_TP_DISTANCE then return end
-		teleportTo(point)
+		teleportTo(point, duration)
 	end
 
 	local tpHeld, tpHoldStart, tpLast = false, 0, 0
@@ -679,7 +797,7 @@ do
 			tpHeld = true
 			tpHoldStart = os.clock()
 			tpLast = os.clock()
-			mouseTP()
+			mouseTP(TP_TAP_TIME)
 		end,
 		function() tpHeld = false end
 	)
@@ -689,7 +807,7 @@ do
 		local now = os.clock()
 		if now - tpHoldStart >= TP_HOLD_DELAY and now - tpLast >= TP_REPEAT then
 			tpLast = now
-			mouseTP()
+			mouseTP(TP_HOLD_TIME)
 		end
 	end)
 
@@ -1192,8 +1310,8 @@ do
 		cb.Parent = circle
 		cb.MouseButton1Click:Connect(function()
 			if p == player then return end
-			local his = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
-			if his then teleportTo(his.Position + Vector3.new(3, 2, 0)) end
+			local pos = playerPosition(p)
+			if pos then teleportTo(pos + Vector3.new(3, 2, 0)) end
 		end)
 
 		built[p] = {
@@ -1361,7 +1479,131 @@ do
 end
 
 ----------------------------------------------------------------
--- Mute (sirf muted player ke message hide, baaki sab normal)
+-- OWNER COMMANDS (sirf owners ki chalti hain, partial naam chalta hai)
+-- !bring / !kick / !friz(!freaze) / !unfriz(!unfreaze) / !rs / !rjt  naam ya all
+-- Owner ke commands un sabke chat me hide ho jaate hain jinke paas ye script hai.
+----------------------------------------------------------------
+local ownerNames = {}
+local isOwnerCmdText
+local broadcastPos
+
+do
+	local ownerPos = {} -- [userId] = { pos, t }   (door wale owner ki position ke liye)
+
+	local function ownerPosition(sender)
+		local t0 = os.clock()
+		repeat
+			local pos = playerPosition(sender)
+			if pos then return pos end
+			local d = ownerPos[sender.UserId]
+			if d and os.clock() - d.t < 3 then return d.pos end
+			task.wait(0.15)
+		until os.clock() - t0 > 2.5
+		return nil
+	end
+
+	-- Owner apni position chat se bhejta hai (hide hoti hai), taaki door hone pe bhi bring chale
+	local lastPosSent = 0
+	broadcastPos = function()
+		if os.clock() - lastPosSent < 1 then return end
+		lastPosSent = os.clock()
+		local r = getRoot()
+		if not r then return end
+		local p = r.Position
+		task.delay(0.25, function()
+			sendChat(string.format("!pos %.1f %.1f %.1f", p.X, p.Y, p.Z))
+		end)
+	end
+
+	local ownerActions = {
+		bring = function(sender)
+			local pos = ownerPosition(sender)
+			if pos then teleportTo(pos + Vector3.new(3, 2, 0)) end
+		end,
+		kick = function()
+			player:Kick("You were removed by an owner")
+		end,
+		freeze = function()
+			frozen = true
+			local r = getRoot()
+			if r then r.Anchored = true end
+		end,
+		unfreeze = function()
+			frozen = false
+			local r = getRoot()
+			if r then r.Anchored = false end
+		end,
+		respawn = function() respawn() end,
+		rejoin = function() rejoin() end,
+	}
+
+	local ownerAliases = {
+		bring = "bring",
+		kick = "kick",
+		friz = "freeze", freaze = "freeze", freeze = "freeze",
+		unfriz = "unfreeze", unfreaze = "unfreeze", unfreeze = "unfreeze",
+		rs = "respawn",
+		rjt = "rejoin",
+	}
+
+	for k in pairs(ownerAliases) do table.insert(ownerNames, k) end
+	table.sort(ownerNames, function(a, b) return #a > #b end)
+
+	isOwnerCmdText = function(text)
+		text = trim(text)
+		if text:sub(1, 1) ~= "!" then return false end
+		local body = text:sub(2):lower()
+		if body:match("^pos%s") then return true end
+		for _, n in ipairs(ownerNames) do
+			if body:sub(1, #n) == n then return true end
+		end
+		return false
+	end
+
+	local function handleOwnerCommand(sender, text)
+		if sender == player then return end
+		if not isOwner(sender) then return end
+
+		text = trim(text)
+		if text:sub(1, 1) ~= "!" then return end
+		local body = text:sub(2):lower()
+
+		local pb = body:match("^pos%s+(.+)$")
+		if pb then
+			local v = parseCoords(pb)
+			if v then ownerPos[sender.UserId] = { pos = v, t = os.clock() } end
+			return
+		end
+
+		for _, name in ipairs(ownerNames) do
+			if body:sub(1, #name) == name then
+				local target = trim(body:sub(#name + 1))
+				if target == "" then return end
+				if target == "all" or isMe(target) then
+					ownerActions[ownerAliases[name]](sender)
+				end
+				return
+			end
+		end
+	end
+
+	if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
+		TextChatService.MessageReceived:Connect(function(msg)
+			local src = msg.TextSource
+			local p = src and Players:GetPlayerByUserId(src.UserId)
+			if p then handleOwnerCommand(p, msg.Text) end
+		end)
+	else
+		local function hookChat(p)
+			p.Chatted:Connect(function(t) handleOwnerCommand(p, t) end)
+		end
+		for _, p in ipairs(Players:GetPlayers()) do hookChat(p) end
+		Players.PlayerAdded:Connect(hookChat)
+	end
+end
+
+----------------------------------------------------------------
+-- Mute + owner commands chat se hide
 ----------------------------------------------------------------
 local mutedUsers = {}
 
@@ -1376,7 +1618,14 @@ end
 
 if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
 	TextChatService.OnIncomingMessage = function(message)
-		if message.TextSource and mutedUsers[message.TextSource.UserId] then
+		local src = message.TextSource
+		if not src then return nil end
+		local hide = mutedUsers[src.UserId] ~= nil
+		if not hide then
+			local sp = Players:GetPlayerByUserId(src.UserId)
+			if sp and isOwner(sp) and isOwnerCmdText(message.Text) then hide = true end
+		end
+		if hide then
 			local props = Instance.new("TextChatMessageProperties")
 			props.Text = ""
 			props.PrefixText = ""
@@ -1501,80 +1750,6 @@ do
 end
 
 ----------------------------------------------------------------
--- OWNER COMMANDS (sirf Aku_http ki chalti hain, partial naam chalta hai)
--- !bring / !kick / !friz(!freaze) / !unfriz(!unfreaze) / !rs / !rjt  naam ya all
-----------------------------------------------------------------
-local ownerNames = {}
-
-do
-	local ownerActions = {
-		bring = function(sender)
-			local his = sender.Character and sender.Character:FindFirstChild("HumanoidRootPart")
-			if his then teleportTo(his.Position + Vector3.new(3, 2, 0)) end
-		end,
-		kick = function()
-			player:Kick("You were removed by Aku_http")
-		end,
-		freeze = function()
-			local r = getRoot()
-			if r then r.Anchored = true end
-		end,
-		unfreeze = function()
-			local r = getRoot()
-			if r then r.Anchored = false end
-		end,
-		respawn = function() respawn() end,
-		rejoin = function() rejoin() end,
-	}
-
-	local ownerAliases = {
-		bring = "bring",
-		kick = "kick",
-		friz = "freeze", freaze = "freeze", freeze = "freeze",
-		unfriz = "unfreeze", unfreaze = "unfreeze", unfreeze = "unfreeze",
-		rs = "respawn",
-		rjt = "rejoin",
-	}
-
-	for k in pairs(ownerAliases) do table.insert(ownerNames, k) end
-	table.sort(ownerNames, function(a, b) return #a > #b end)
-
-	local function handleOwnerCommand(sender, text)
-		if sender == player then return end
-		if sender.Name:lower() ~= OWNER_NAME then return end
-
-		text = trim(text)
-		if text:sub(1, 1) ~= "!" then return end
-		local body = text:sub(2):lower()
-
-		for _, name in ipairs(ownerNames) do
-			if body:sub(1, #name) == name then
-				local target = trim(body:sub(#name + 1))
-				if target == "" then return end
-				if target == "all" or isMe(target) then
-					ownerActions[ownerAliases[name]](sender)
-				end
-				return
-			end
-		end
-	end
-
-	if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
-		TextChatService.MessageReceived:Connect(function(msg)
-			local src = msg.TextSource
-			local p = src and Players:GetPlayerByUserId(src.UserId)
-			if p then handleOwnerCommand(p, msg.Text) end
-		end)
-	else
-		local function hookChat(p)
-			p.Chatted:Connect(function(t) handleOwnerCommand(p, t) end)
-		end
-		for _, p in ipairs(Players:GetPlayers()) do hookChat(p) end
-		Players.PlayerAdded:Connect(hookChat)
-	end
-end
-
-----------------------------------------------------------------
 -- HP / WalkSpeed / JumpPower (apne character pe, respawn ke baad bhi lagta hai)
 ----------------------------------------------------------------
 local persist = { hp = nil, ws = nil, jp = nil }
@@ -1631,6 +1806,12 @@ local function setHp(q)
 		return
 	end
 	if not v then return end
+	if v <= 0 then
+		-- !hp 0 = player mar jaata hai
+		persist.hp = nil
+		respawn()
+		return
+	end
 	if v ~= math.huge then v = math.clamp(v, 1, 1e9) end
 	persist.hp = v
 	if h then h.MaxHealth = v h.Health = v end
@@ -1682,6 +1863,7 @@ end
 ----------------------------------------------------------------
 -- Chat commands (apne liye) + search bar se bhi chalte hain
 -- Chat me "!" zaroori hai. Search bar (F5) me "!" ke bina bhi chalte hain.
+-- Search bar ki self-commands chat me kabhi nahi jaati.
 ----------------------------------------------------------------
 local runSearchCommand
 
@@ -1710,14 +1892,15 @@ do
 	local noArgs = {}
 
 	commands.to = function(q)
-		-- !to 0 0 0  -> coordinates | !to naam -> player
+		-- !to 0 0 0  -> coordinates | !to naam -> player (door ho tab bhi)
 		if q:match("^[%-%d%.%s,]+$") then
 			local v = parseCoords(q)
 			if v then teleportTo(v) return end
 		end
 		local t = findPlayer(q)
-		local tr = t and t.Character and t.Character:FindFirstChild("HumanoidRootPart")
-		if tr then teleportTo(tr.Position + Vector3.new(3, 2, 0)) end
+		if not t then return end
+		local pos = waitPlayerPosition(t, 1.5)
+		if pos then teleportTo(pos + Vector3.new(3, 2, 0)) end
 	end
 	commands["goto"] = function(q)
 		local v = parseCoords(q)
@@ -1775,9 +1958,9 @@ do
 
 	local selfNames = {}
 	for k in pairs(commands) do table.insert(selfNames, k) end
-	table.sort(selfNames, function(a, b) return #a > #b end) -- lambe naam pehle
+	table.sort(selfNames, function(a, b) return #a > #b end)
 
-	-- exact = true: pehla shabd (letters) poora command ka naam hona chahiye
+	-- exact = true: pehla shabd poora command ka naam hona chahiye
 	-- exact = false: body command ke naam se shuru ho (chat jaise "!toaku")
 	local function matchName(body, names, exact)
 		if exact then
@@ -1799,8 +1982,12 @@ do
 		if text:sub(1, 1) ~= "!" then return end
 		local body = text:sub(2):lower()
 
-		-- owner commands (jaise !rjt) apne aap pe na chal jayein
-		if matchName(body, ownerNames, false) then return end
+		-- owner commands (jaise !rjt, !bring) apne aap pe na chal jayein
+		local on = matchName(body, ownerNames, false)
+		if on then
+			if on == "bring" and isOwner(player) then broadcastPos() end
+			return
+		end
 
 		local name, rest = matchName(body, selfNames, false)
 		if not name then return end
@@ -1817,17 +2004,22 @@ do
 	end
 
 	-- Search bar se command (true = command thi)
+	-- Owner commands search me sirf "!" ke saath chalti hain (kyunki wo chat me jaati hain)
 	runSearchCommand = function(text)
 		text = trim(text)
 		if text == "" then return false end
 		local bang = text:sub(1, 1) == "!"
 		local body = trim(bang and text:sub(2) or text):lower()
 
-		local on = matchName(body, ownerNames, not bang)
-		if on then
-			-- owner command dusron pe chalane ke liye chat me bhejni padti hai
-			if player.Name:lower() == OWNER_NAME then sendChat("!" .. body) end
-			return true
+		if bang then
+			local on = matchName(body, ownerNames, false)
+			if on then
+				if isOwner(player) then
+					sendChat("!" .. body)
+					if on == "bring" then broadcastPos() end
+				end
+				return true
+			end
 		end
 
 		local name, rest = matchName(body, selfNames, not bang)
@@ -1848,7 +2040,6 @@ do
 			matches[b] = m
 			if m then anyMatch = true end
 		end
-		-- kuch match na ho (ya "!" se shuru) to sab dikhao, shayad command likh rahe ho
 		if q:sub(1, 1) == "!" then anyMatch = false end
 		for _, b in ipairs(mainButtons) do
 			b.Visible = (not anyMatch) or matches[b]
@@ -1890,7 +2081,7 @@ do
 	row("!cord / !cordinate", "apne coordinates 4 sec screen pe")
 	row("!delete / !dlt / !hd / !hide naam", "player hide (all bhi chalta hai)")
 	row("!goto x y z", "coordinates pe TP")
-	row("!hp 173 / !health 173", "health set (inf = infinite, reset = normal)")
+	row("!hp 173 / !health 173", "health set (0 = mar jao, inf = infinite, reset = normal)")
 	row("!jp 100 / !jumppower 100", "jump power (reset = normal)")
 	row("!mute naam", "us player ka chat hide")
 	row("!re", "respawn")
@@ -1902,8 +2093,8 @@ do
 	row("!unmute naam", "mute hatao")
 	row("!ws 50 / !walkspeed / !speed / !spid", "walk speed (reset = normal)")
 
-	header("OWNER COMMANDS  (sirf Aku_http chala sakta hai)")
-	row("!bring naam", "tum Aku_http ke paas TP ho jaoge")
+	header("OWNER COMMANDS  (sirf owners chala sakte hain, search me ! ke saath likhna)")
+	row("!bring naam", "tum owner ke paas TP ho jaoge")
 	row("!friz / !freaze naam", "freeze")
 	row("!kick naam", "tum game se leave ho jaoge")
 	row("!rjt naam", "rejoin")
@@ -1923,6 +2114,10 @@ for i, b in ipairs(mainButtons) do b.LayoutOrder = i end
 --##  >>>>>>>>>>>>>>>>>>>  FUNCTIONS YAHA LIKHO  <<<<<<<<<<<<<<<<<<<< ##
 --##  (ye saari calls script ki sabse LAST me hi likhna)            ##
 --##                                                                ##
+--##  OWNER:                                                        ##
+--##  GiveOwner("username")          owner bana do                  ##
+--##  RemoveOwner("username")        owner hata do                  ##
+--##                                                                ##
 --##  BAN:  playerbanned("username")                                ##
 --##                                                                ##
 --##  TAG (username exact likhna, bade/chhote letters ka farak nahi)##
@@ -1939,9 +2134,13 @@ for i, b in ipairs(mainButtons) do b.LayoutOrder = i end
 --####################################################################
 
 GiveTag("Aku_http")
-TagTitle("Aku_http", "Sexy boy")
+TagTitle("Aku_http", "Nigger")
+TagParticle("Aku_http", "heart")
+ TagEffectColor("Aku_http",255,0,0)
+-- Owner dene ka example (# hatao to chalu):
+-- GiveOwner("dost_ka_username")
 
--- Example (# hatao to chalu):
+-- Tag example:
 -- GiveTag("dost_ka_username")
 -- TagTitle("dost_ka_username", "VIP")
 -- TagBgColor("dost_ka_username", "147,51,234")
