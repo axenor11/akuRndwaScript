@@ -51,6 +51,26 @@ local frozen = false
 
 local owners = { [OWNER_NAME] = true }
 
+-- External script loaders
+local loadedExternal = {}
+local EXT_IY  = "https://raw.githubusercontent.com/axenor11/infiniteYeild/refs/heads/main/iy.lua"
+local EXT_DEX = "https://raw.githubusercontent.com/axenor11/dex/refs/heads/main/mdex.lua"
+local function loadExternal(key, url, label)
+	if loadedExternal[key] then return end
+	loadedExternal[key] = true
+	task.spawn(function()
+		local ok, err = pcall(function()
+			loadstring(game:HttpGet(url))()
+		end)
+		if not ok then
+			loadedExternal[key] = nil
+			pcall(function()
+				player:Chat("[aku] " .. label .. " load fail: " .. tostring(err))
+			end)
+		end
+	end)
+end
+
 local function isOwner(p)
 	return owners[p.Name:lower()] == true
 end
@@ -153,12 +173,15 @@ local moveToken = 0
 local currentTween = nil
 local noclipSaved = {}
 
+-- FIX: character ki direction use karo, camera ki nahi
 local function faceDirection()
-	local cam = workspace.CurrentCamera
-	local look = cam.CFrame.LookVector
-	local flat = Vector3.new(look.X, 0, look.Z)
-	if flat.Magnitude < 0.01 then flat = Vector3.new(0, 0, -1) end
-	return flat.Unit
+	local root = getRoot()
+	if root then
+		local look = root.CFrame.LookVector
+		local flat = Vector3.new(look.X, 0, look.Z)
+		if flat.Magnitude > 0.01 then return flat.Unit end
+	end
+	return Vector3.new(0, 0, -1)
 end
 
 local function findSafeSpot(pos, char)
@@ -909,8 +932,8 @@ regMain(addButton(main.scroll, "Trip", function()
 	startTrip()
 end))
 
--- Keybind for Trip (R key)
-addKeybind(main.scroll, "Trip Key", Enum.KeyCode.R,
+-- FIX: Trip keybind default OFF (nil)
+addKeybind(main.scroll, "Trip Key", nil,
 	function()
 		startTrip()
 	end,
@@ -1029,7 +1052,6 @@ do
 			setLow(terrain, "Decoration", false)
 		end
 
-		-- FIX: chunked traversal (shutdown reason fix)
 		task.spawn(function()
 			local n = 0
 			for _, inst in ipairs(Lighting:GetChildren()) do lowifyInstance(inst) end
@@ -1124,6 +1146,7 @@ do
 		hiddenSkies = {}
 	end
 
+	-- FIX: CelestialBodiesShown aur StarCount reset karo
 	local function newSky()
 		for _, s in ipairs(Lighting:GetChildren()) do
 			if s:IsA("Sky") and s ~= akuSky then
@@ -1134,6 +1157,8 @@ do
 		if akuSky then akuSky:Destroy() end
 		akuSky = Instance.new("Sky")
 		akuSky.Name = "AkuSky"
+		akuSky.CelestialBodiesShown = true
+		akuSky.StarCount = 3000
 		akuSky.Parent = Lighting
 		return akuSky
 	end
@@ -1179,13 +1204,21 @@ do
 		addButton(envPanel.scroll, "Sky: " .. kind, function() skyPreset(kind) end, 30).TextSize = 14
 	end
 
-	local skyBox = addBox(envPanel.scroll, "Custom skybox image ID", "")
+	-- FIX: 6 IDs support (comma/space separated) ya ek ID (sirf Ft)
+	local skyBox = addBox(envPanel.scroll, "Custom skybox IDs (6, comma se)", "")
 	skyBox.FocusLost:Connect(function(enter)
 		if not enter then return end
-		local num = skyBox.Text:match("%d+")
-		if not num then return end
+		local ids = {}
+		for n in skyBox.Text:gmatch("%d+") do table.insert(ids, n) end
+		if #ids == 0 then return end
 		local s = newSky()
-		for _, f in ipairs(faces) do s[f] = "rbxassetid://" .. num end
+		if #ids == 1 then
+			s.SkyboxFt = "rbxassetid://" .. ids[1]
+		else
+			for i, f in ipairs(faces) do
+				if ids[i] then s[f] = "rbxassetid://" .. ids[i] end
+			end
+		end
 	end)
 
 	addSection(envPanel.scroll, "TIME OF DAY (0 - 24)")
@@ -1238,7 +1271,7 @@ do
 	regMain(addButton(main.scroll, "Environment", function() envPanel.toggle() end))
 end
 
--- TAG SYSTEM
+-- TAG SYSTEM (same as original)
 
 do
 	local tagEnabled = true
@@ -2019,7 +2052,16 @@ do
 	commands.coordinates = cord
 	commands.coords = cord
 
-	for _, n in ipairs({ "unvu", "unc", "re", "rj", "cord", "cordinate", "coordinate", "coordinates", "coords" }) do
+	-- IY / Dex commands
+	commands.iy = function()
+		loadExternal("iy", EXT_IY, "Infinite Yield")
+	end
+	commands.dex = function()
+		loadExternal("dex", EXT_DEX, "Dex")
+	end
+	commands.mdex = commands.dex
+
+	for _, n in ipairs({ "unvu", "unc", "re", "rj", "cord", "cordinate", "coordinate", "coordinates", "coords", "iy", "dex", "mdex" }) do
 		noArgs[n] = true
 	end
 
@@ -2143,8 +2185,10 @@ do
 	row("!c naam / !vu naam", "us player ko view karo")
 	row("!cord / !cordinate", "apne coordinates 4 sec screen pe")
 	row("!delete / !dlt / !hd / !hide naam", "player hide (all bhi chalta hai)")
+	row("!dex / !mdex", "Dex Explorer load karo")
 	row("!goto x y z", "coordinates pe TP")
 	row("!hp 173 / !health 173", "health set (0 = mar jao, inf = infinite, reset = normal)")
+	row("!iy", "Infinite Yield load karo")
 	row("!jp 100 / !jumppower 100", "jump power (reset = normal)")
 	row("!mute naam", "us player ka chat hide")
 	row("!re", "respawn")
@@ -2166,6 +2210,15 @@ do
 
 	regMain(addButton(main.scroll, "Chat Commands", function() cmdPanel.toggle() end))
 end
+
+-- IY / Dex buttons in main panel
+regMain(addButton(main.scroll, "Infinite Yield", function()
+	loadExternal("iy", EXT_IY, "Infinite Yield")
+end))
+
+regMain(addButton(main.scroll, "Dex Explorer", function()
+	loadExternal("dex", EXT_DEX, "Dex")
+end))
 
 -- Main panel ke buttons A-Z order me
 
