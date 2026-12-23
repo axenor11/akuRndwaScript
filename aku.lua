@@ -37,11 +37,8 @@ local tripToken = 0
 local TAG_NEAR_DISTANCE = 80
 local TAG_H = 30
 local CIRCLE_SIZE = 28
-local OWNER_NAME = "aku_http"
 local joinTime = os.time()
 local currentFps = 0
-local frozen = false
-local owners = { [OWNER_NAME] = true }
 
 local loadedExternal = {}
 local EXT_IY  = "https://raw.githubusercontent.com/axenor11/infiniteYeild/refs/heads/main/iy.lua"
@@ -113,15 +110,6 @@ local function toggleEmotesMenu()
 	end
 end
 
-local function isOwner(p) return owners[p.Name:lower()] == true end
-local function GiveOwner(name)
-	name = tostring(name):gsub("^%s+", ""):gsub("%s+$", ""):lower()
-	if name ~= "" then owners[name] = true end
-end
-local function RemoveOwner(name)
-	name = tostring(name):gsub("^%s+", ""):gsub("%s+$", ""):lower()
-	if name ~= OWNER_NAME then owners[name] = nil end
-end
 local function trim(s) return (tostring(s):gsub("^%s+", ""):gsub("%s+$", "")) end
 
 -- CLEANUP / UNLOAD
@@ -284,7 +272,7 @@ local function teleportTo(position, duration, instant, faceForwardForThisTelepor
 			if d.Parent then d.CanCollide = true end
 			noclipSaved[d] = nil
 		end
-		root.Anchored = frozen
+		root.Anchored = false
 		root.AssemblyLinearVelocity = Vector3.zero
 		return
 	end
@@ -298,7 +286,7 @@ local function teleportTo(position, duration, instant, faceForwardForThisTelepor
 			if d.Parent then d.CanCollide = true end
 			noclipSaved[d] = nil
 		end
-		root.Anchored = frozen
+		root.Anchored = false
 		root.AssemblyLinearVelocity = Vector3.zero
 	end)
 	tw:Play()
@@ -315,15 +303,6 @@ local function rejoin()
 		TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
 	else
 		TeleportService:Teleport(game.PlaceId, player)
-	end
-end
-local function sendChat(text)
-	if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
-		local channels = TextChatService:FindFirstChild("TextChannels")
-		local ch = channels and channels:FindFirstChild("RBXGeneral")
-		if ch then pcall(function() ch:SendAsync(text) end) end
-	else
-		pcall(function() ReplicatedStorage.DefaultChatSystemChatEvents.SayMessageRequest:FireServer(text, "All") end)
 	end
 end
 local function toColor(v, default)
@@ -524,6 +503,37 @@ local function styleButton(btn)
 	stroke.Parent = btn
 end
 
+local uiTextScale = 1
+local scaledTextObjects = {}
+local function refreshScaledText()
+	-- Also register text controls created outside makeScaledText (for example
+	-- command-list rows and dynamically-created panel buttons).
+	local root = playerGui:FindFirstChild("AkuGui")
+	if root then
+		for _, obj in ipairs(root:GetDescendants()) do
+			if (obj:IsA("TextButton") or obj:IsA("TextLabel") or obj:IsA("TextBox")) and not scaledTextObjects[obj] then
+				local base = math.max(8, tonumber(obj.TextSize) or 14)
+				obj.TextScaled = true
+				local c = obj:FindFirstChildOfClass("UITextSizeConstraint") or Instance.new("UITextSizeConstraint")
+				c.MaxTextSize = base
+				c.MinTextSize = math.max(6, math.floor(base * 0.55))
+				c.Parent = obj
+				scaledTextObjects[obj] = { max = base, min = math.max(6, math.floor(base * 0.55)) }
+			end
+		end
+	end
+	for obj, sizes in pairs(scaledTextObjects) do
+		if obj and obj.Parent then
+			local c = obj:FindFirstChildOfClass("UITextSizeConstraint")
+			if c then
+				c.MaxTextSize = math.max(6, math.floor(sizes.max * uiTextScale + 0.5))
+				c.MinTextSize = math.max(5, math.floor(sizes.min * uiTextScale + 0.5))
+			end
+		else
+			scaledTextObjects[obj] = nil
+		end
+	end
+end
 local function makeScaledText(obj, maxSize, minSize)
 	obj.TextScaled = true
 	if obj:IsA("TextButton") or obj:IsA("TextBox") then
@@ -533,6 +543,8 @@ local function makeScaledText(obj, maxSize, minSize)
 	c.MaxTextSize = maxSize or 20
 	c.MinTextSize = minSize or 8
 	c.Parent = obj
+	scaledTextObjects[obj] = { max = maxSize or 20, min = minSize or 8 }
+	refreshScaledText()
 end
 
 local function addBox(parent, placeholder, default, hFrac)
@@ -598,7 +610,7 @@ local function addSection(parent, text)
 	l.TextXAlignment = Enum.TextXAlignment.Left
 	l.TextWrapped = true
 	l.Parent = parent
-	l.TextSize = 13
+	makeScaledText(l, 13, 8)
 	return l
 end
 
@@ -726,7 +738,7 @@ local function createPanel(titleText, wFrac, hFrac, opts)
 	pad.PaddingRight = UDim.new(0, 6)
 	pad.Parent = scroll
 
-	local obj = { frame = frame, scroll = scroll, body = body, searchBox = searchBox }
+	local obj = { frame = frame, scroll = scroll, body = body, searchBox = searchBox, titleBar = titleBar, titleLabel = titleLbl }
 
 	function obj.center()
 		frame.Position = UDim2.fromScale((1 - wFrac) / 2, (1 - hFrac) / 2)
@@ -768,12 +780,27 @@ local function createPanel(titleText, wFrac, hFrac, opts)
 end
 
 -- छोटे default panels
-local main = createPanel("Commandes", 0.165, 0.32, { search = true })
+local main = createPanel("Commands", 0.165, 0.32, { search = true })
 local tpPanel = createPanel("Teleport", 0.17, 0.34)
 local envPanel = createPanel("Environment", 0.18, 0.36)
 local statusPanel = createPanel("Server Status", 0.18, 0.28)
 local cmdPanel = createPanel("Chat Commands", 0.235, 0.40)
 local tripPanel = createPanel("Trip", 0.17, 0.15)
+local settingsPanel = createPanel("Settings", 0.19, 0.30)
+
+local settingsButton = Instance.new("TextButton")
+settingsButton.Name = "SettingsButton"
+settingsButton.Position = UDim2.fromOffset(0, 0)
+settingsButton.Size = UDim2.fromOffset(28, 28)
+settingsButton.AutoButtonColor = false
+settingsButton.Text = "⚙"
+settingsButton.Parent = main.titleBar
+styleButton(settingsButton)
+settingsButton.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+makeScaledText(settingsButton, 16, 8)
+main.titleLabel.Position = UDim2.fromOffset(34, 0)
+main.titleLabel.Size = UDim2.new(1, -90, 1, 0)
+settingsButton.MouseButton1Click:Connect(function() settingsPanel.toggle() end)
 
 local mainButtons = {}
 local function regMain(btn) table.insert(mainButtons, btn); return btn end
@@ -984,12 +1011,12 @@ do
 	regMain(addButton(main.scroll, "Trip", function() tripPanel.toggle() end, 0.16))
 end
 
--- Invisicam + Show FPS
-regMain((addToggle(main.scroll, "Invisicam", true, function(on)
+-- Camera and interface preferences are placed in Settings.
+local function setInvisicam(on)
 	player.DevCameraOcclusionMode = on
 		and Enum.DevCameraOcclusionMode.Invisicam
 		or Enum.DevCameraOcclusionMode.Zoom
-end)))
+end
 
 local fpsEnabled = false
 do
@@ -1014,6 +1041,90 @@ regMain((addToggle(main.scroll, "Show FPS", false, function(on)
 	fpsEnabled = on
 	fpsLabel.Visible = on
 end)))
+
+-- SETTINGS
+do
+	addSection(settingsPanel.scroll, "INTERFACE")
+	local sizeLabel = addRow(settingsPanel.scroll)
+	local function updateSizeLabel()
+		sizeLabel.Text = "Text Size: " .. tostring(math.floor(uiTextScale * 100 + 0.5)) .. "%"
+	end
+	local sizeRow = Instance.new("Frame")
+	sizeRow.Size = UDim2.new(1, 0, 0, 28)
+	sizeRow.BackgroundTransparency = 1
+	sizeRow.Parent = settingsPanel.scroll
+	local smaller = Instance.new("TextButton")
+	smaller.Size = UDim2.new(0.18, 0, 1, 0)
+	smaller.Text = "−"
+	smaller.Parent = sizeRow
+	styleButton(smaller); makeScaledText(smaller, 16, 8)
+	local sizeBar = Instance.new("Frame")
+	sizeBar.Position = UDim2.new(0.22, 0, 0.38, 0)
+	sizeBar.Size = UDim2.new(0.56, 0, 0.24, 0)
+	sizeBar.BackgroundColor3 = Color3.fromRGB(90, 90, 90)
+	sizeBar.BorderSizePixel = 0
+	sizeBar.Parent = sizeRow
+	local sizeFill = Instance.new("Frame")
+	sizeFill.Size = UDim2.fromScale((uiTextScale - 0.7) / 0.7, 1)
+	sizeFill.BackgroundColor3 = WHITE
+	sizeFill.BorderSizePixel = 0
+	sizeFill.Parent = sizeBar
+	local larger = Instance.new("TextButton")
+	larger.Position = UDim2.new(0.82, 0, 0, 0)
+	larger.Size = UDim2.new(0.18, 0, 1, 0)
+	larger.Text = "+"
+	larger.Parent = sizeRow
+	styleButton(larger); makeScaledText(larger, 16, 8)
+	local function setTextScale(value)
+		uiTextScale = math.clamp(value, 0.7, 1.4)
+		refreshScaledText()
+		sizeFill.Size = UDim2.fromScale((uiTextScale - 0.7) / 0.7, 1)
+		updateSizeLabel()
+	end
+	smaller.MouseButton1Click:Connect(function() setTextScale(uiTextScale - 0.1) end)
+	larger.MouseButton1Click:Connect(function() setTextScale(uiTextScale + 0.1) end)
+	local draggingSize = false
+	local function setSizeFromX(x)
+		local width = math.max(sizeBar.AbsoluteSize.X, 1)
+		setTextScale(0.7 + math.clamp((x - sizeBar.AbsolutePosition.X) / width, 0, 1) * 0.7)
+	end
+	sizeBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			draggingSize = true; setSizeFromX(input.Position.X)
+		end
+	end)
+	trackConn(UIS.InputChanged:Connect(function(input)
+		if draggingSize and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then setSizeFromX(input.Position.X) end
+	end))
+	trackConn(UIS.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then draggingSize = false end
+	end))
+	updateSizeLabel()
+
+	addSection(settingsPanel.scroll, "CAMERA")
+	addToggle(settingsPanel.scroll, "Invisicam", true, setInvisicam)
+
+	addSection(settingsPanel.scroll, "CHARACTER")
+	local antiSitEnabled = false
+	local function applyAntiSit()
+		local hum = getHumanoid()
+		if not hum then return end
+		pcall(function()
+			hum:SetStateEnabled(Enum.HumanoidStateType.Seated, not antiSitEnabled)
+			if antiSitEnabled and hum:GetState() == Enum.HumanoidStateType.Seated then
+				hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+			end
+		end)
+	end
+	addToggle(settingsPanel.scroll, "AntiSit", false, function(on)
+		antiSitEnabled = on
+		applyAntiSit()
+	end)
+	trackConn(player.CharacterAdded:Connect(function()
+		task.wait(0.5)
+		applyAntiSit()
+	end))
+end
 
 -- ENVIRONMENT
 do
@@ -1417,10 +1528,11 @@ do
 		end
 	end)
 
-	regMain((addToggle(main.scroll, "Tag", true, function(on)
+	addSection(settingsPanel.scroll, "TAGS")
+	addToggle(settingsPanel.scroll, "Tag", true, function(on)
 		tagEnabled = on
 		for _, d in pairs(built) do d.gui.Enabled = on end
-	end)))
+	end)
 
 	local function setField(name, field, value)
 		local key = tagKey(name)
@@ -1444,10 +1556,16 @@ do
 		tagCfg[key] = nil
 		refreshTagsFor(key)
 	end
+	local function tagColor(value, g, b, fallback)
+		if type(value) == "number" and type(g) == "number" and type(b) == "number" then
+			return Color3.fromRGB(math.clamp(value, 0, 255), math.clamp(g, 0, 255), math.clamp(b, 0, 255))
+		end
+		return toColor(value, fallback)
+	end
 	TagTitle = function(name, text) setField(name, "title", tostring(text)) end
-	TagBgColor = function(name, value) setField(name, "bg", toColor(value, BLACK)) end
-	TagTextColor = function(name, value) setField(name, "text", toColor(value, WHITE)) end
-	TagEffectColor = function(name, value) setField(name, "pcolor", toColor(value, WHITE)) end
+	TagBgColor = function(name, value, g, b) setField(name, "bg", tagColor(value, g, b, BLACK)) end
+	TagTextColor = function(name, value, g, b) setField(name, "text", tagColor(value, g, b, WHITE)) end
+	TagEffectColor = function(name, value, g, b) setField(name, "pcolor", tagColor(value, g, b, WHITE)) end
 	TagParticle = function(name, kind) setField(name, "particle", pick(kind, { "cube", "heart", "circle", "triangle" }, "cube")) end
 	TagShape = function(name, shape) setField(name, "shape", pick(shape, { "rect", "round", "pill" }, "rect")) end
 	TagEffect = function(name, effect) setField(name, "effect", pick(effect, { "stars", "pulse", "none" }, "stars")) end
@@ -1500,93 +1618,7 @@ do
 	end, 0.16))
 end
 
--- OWNER COMMANDS
-local ownerNames = {}
-local isOwnerCmdText
-local broadcastPos
-do
-	local ownerPos = {}
-	local function ownerPosition(sender)
-		local t0 = os.clock()
-		repeat
-			local pos = playerPosition(sender)
-			if pos then return pos end
-			local d = ownerPos[sender.UserId]
-			if d and os.clock() - d.t < 3 then return d.pos end
-			task.wait(0.15)
-		until os.clock() - t0 > 2.5
-		return nil
-	end
-	local lastPosSent = 0
-	broadcastPos = function()
-		if os.clock() - lastPosSent < 1 then return end
-		lastPosSent = os.clock()
-		local r = getRoot()
-		if not r then return end
-		local p = r.Position
-		task.delay(0.25, function() sendChat(string.format("!pos %.1f %.1f %.1f", p.X, p.Y, p.Z)) end)
-	end
-	local ownerActions = {
-		bring = function(sender) local pos = ownerPosition(sender); if pos then teleportTo(pos + Vector3.new(3, 2, 0), nil, true) end end,
-		kick = function() player:Kick("You were removed by an owner") end,
-		freeze = function() frozen = true; local r = getRoot(); if r then r.Anchored = true end end,
-		unfreeze = function() frozen = false; local r = getRoot(); if r then r.Anchored = false end end,
-		respawn = function() respawn() end,
-		rejoin = function() rejoin() end,
-	}
-	local ownerAliases = {
-		bring = "bring", kick = "kick",
-		friz = "freeze", freaze = "freeze", freeze = "freeze",
-		unfriz = "unfreeze", unfreaze = "unfreeze", unfreeze = "unfreeze",
-		rs = "respawn", rjt = "rejoin",
-	}
-	for k in pairs(ownerAliases) do table.insert(ownerNames, k) end
-	table.sort(ownerNames, function(a, b) return #a > #b end)
-	isOwnerCmdText = function(text)
-		text = trim(text)
-		if text:sub(1, 1) ~= "!" then return false end
-		local body = text:sub(2):lower()
-		if body:match("^pos%s") then return true end
-		for _, n in ipairs(ownerNames) do
-			if body:sub(1, #n) == n then return true end
-		end
-		return false
-	end
-	local function handleOwnerCommand(sender, text)
-		if sender == player then return end
-		if not isOwner(sender) then return end
-		text = trim(text)
-		if text:sub(1, 1) ~= "!" then return end
-		local body = text:sub(2):lower()
-		local pb = body:match("^pos%s+(.+)$")
-		if pb then
-			local v = parseCoords(pb)
-			if v then ownerPos[sender.UserId] = { pos = v, t = os.clock() } end
-			return
-		end
-		for _, name in ipairs(ownerNames) do
-			if body:sub(1, #name) == name then
-				local target = trim(body:sub(#name + 1))
-				if target == "" then return end
-				if target == "all" or isMe(target) then ownerActions[ownerAliases[name]](sender) end
-				return
-			end
-		end
-	end
-	if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
-		trackConn(TextChatService.MessageReceived:Connect(function(msg)
-			local src = msg.TextSource
-			local p = src and Players:GetPlayerByUserId(src.UserId)
-			if p then handleOwnerCommand(p, msg.Text) end
-		end))
-	else
-		local function hookChat(p) p.Chatted:Connect(function(t) handleOwnerCommand(p, t) end) end
-		for _, p in ipairs(Players:GetPlayers()) do hookChat(p) end
-		Players.PlayerAdded:Connect(hookChat)
-	end
-end
-
--- Mute + hide owner commands
+-- Mute player chat
 local mutedUsers = {}
 local function setMuted(target, state)
 	mutedUsers[target.UserId] = state or nil
@@ -1599,10 +1631,6 @@ if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
 		local src = message.TextSource
 		if not src then return nil end
 		local hide = mutedUsers[src.UserId] ~= nil
-		if not hide then
-			local sp = Players:GetPlayerByUserId(src.UserId)
-			if sp and isOwner(sp) and isOwnerCmdText(message.Text) then hide = true end
-		end
 		if hide then
 			local props = Instance.new("TextChatMessageProperties")
 			props.Text = ""; props.PrefixText = ""
@@ -1778,8 +1806,9 @@ do
 	local flyActive = false
 	local flyListening = false
 	local flyConn, flyVel, flyGyro, flyNoclipConn = nil, nil, nil, nil
+	local flyNoclipEnabled = false
 	local flySavedCollide = {}
-	local flyGui, flyKeyBtn, flyToggleBtn, flySpeedBox = nil, nil, nil, nil
+	local flyGui, flyKeyBtn, flyToggleBtn, flySpeedBox, flyNoclipBtn = nil, nil, nil, nil, nil
 	local flyAnimTrack, flyAnimObj, flyPose = nil, nil, nil
 	local function flyNoclip(char)
 		for _, p in ipairs(char:GetDescendants()) do
@@ -1793,6 +1822,20 @@ do
 		for p, orig in pairs(flySavedCollide) do if p.Parent then p.CanCollide = orig end end
 		flySavedCollide = {}
 		if flyNoclipConn then flyNoclipConn:Disconnect(); flyNoclipConn = nil end
+	end
+	local function setFlyNoclip(on)
+		flyNoclipEnabled = on
+		if not on then
+			flyRestoreNoclip()
+		elseif flyActive and player.Character then
+			flyNoclip(player.Character)
+			if not flyNoclipConn then
+				flyNoclipConn = RunService.PreSimulation:Connect(function()
+					if flyActive and flyNoclipEnabled and player.Character then flyNoclip(player.Character) end
+				end)
+			end
+		end
+		if flyNoclipBtn then flyNoclipBtn.Text = "NOCLIP: " .. (on and "ON" or "OFF") end
 	end
 	local function setPose(forward)
 		if flyPose == forward then return end
@@ -1846,10 +1889,7 @@ do
 		if anim then anim.Disabled = true end
 		for _, t in ipairs(hum:GetPlayingAnimationTracks()) do pcall(function() t:Stop(0) end) end
 		setPose(false)
-		flyNoclip(char)
-		flyNoclipConn = RunService.PreSimulation:Connect(function()
-			if flyActive and player.Character then flyNoclip(player.Character) end
-		end)
+		if flyNoclipEnabled then setFlyNoclip(true) end
 		flyGyro = Instance.new("BodyGyro")
 		flyGyro.P = 90000
 		flyGyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
@@ -1903,7 +1943,7 @@ do
 		frame.Name = "FlyFrame"
 		frame.AnchorPoint = Vector2.new(0, 0)
 		frame.Position = UDim2.fromScale(0.41, 0.3875)
-		frame.Size = UDim2.fromScale(0.18, 0.225)
+		frame.Size = UDim2.fromScale(0.18, 0.27)
 		frame.BackgroundColor3 = BLACK
 		frame.BackgroundTransparency = 0.25
 		frame.BorderSizePixel = 0
@@ -1961,7 +2001,7 @@ do
 		body.ClipsDescendants = true
 		body.Parent = frame
 
-		local expandedH = 0.225
+		local expandedH = 0.27
 		local minimized = false
 		minBtn.MouseButton1Click:Connect(function()
 			minimized = not minimized
@@ -2022,9 +2062,18 @@ do
 			if flySpeedBox then flySpeedBox.Text = tostring(FLY_SPEED) end
 		end)
 
+		flyNoclipBtn = Instance.new("TextButton")
+		flyNoclipBtn.Size = UDim2.new(0.92, 0, 0.18, 0)
+		flyNoclipBtn.Position = UDim2.new(0.04, 0, 0.50, 0)
+		flyNoclipBtn.AutoButtonColor = false
+		flyNoclipBtn.Text = "NOCLIP: OFF"
+		flyNoclipBtn.Parent = body
+		styleButton(flyNoclipBtn); makeScaledText(flyNoclipBtn, 16, 8)
+		flyNoclipBtn.MouseButton1Click:Connect(function() setFlyNoclip(not flyNoclipEnabled) end)
+
 		flyKeyBtn = Instance.new("TextButton")
-		flyKeyBtn.Size = UDim2.new(0.92, 0, 0.2, 0)
-		flyKeyBtn.Position = UDim2.new(0.04, 0, 0.52, 0)
+		flyKeyBtn.Size = UDim2.new(0.92, 0, 0.18, 0)
+		flyKeyBtn.Position = UDim2.new(0.04, 0, 0.75, 0)
 		flyKeyBtn.AutoButtonColor = false
 		flyKeyBtn.Text = "Key: [None]"
 		flyKeyBtn.Parent = body
@@ -2041,7 +2090,11 @@ do
 		makeDraggable(frame)
 		return flyGui
 	end
-	local function showFlyGui() buildFlyGui(); flyGui.Enabled = true end
+	local function showFlyGui()
+		buildFlyGui()
+		flyGui.Enabled = true
+		if flyNoclipBtn then flyNoclipBtn.Text = "NOCLIP: " .. (flyNoclipEnabled and "ON" or "OFF") end
+	end
 
 	trackConn(UIS.InputBegan:Connect(function(input, gp)
 		if flyListening then
@@ -2158,6 +2211,7 @@ do
 		if animGui and animGui.Parent then return animGui end
 		animGui = Instance.new("ScreenGui")
 		animGui.Name = "AkuAnimGui"
+		animGui.Enabled = false
 		animGui.IgnoreGuiInset = true
 		animGui.ResetOnSpawn = false
 		animGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
@@ -2434,15 +2488,38 @@ do
 		return nil
 	end
 
+	local function openPartialPanel(body)
+		body = trim(body):lower()
+		if body == "" then return false end
+		-- Panel commands behave like clicking their panel button: first call opens,
+		-- second call closes. Settings accepts short and long aliases.
+		if body == "set" or body == "sett" or body == "setting" or body == "settings"
+			or body:sub(1, 3) == "set" then
+			settingsPanel.toggle(); return true
+		elseif body == "en" or body:sub(1, 3) == "env" or body:sub(1, 4) == "envi" then
+			envPanel.toggle(); return true
+		elseif body == "tp" or body:sub(1, 8) == "teleport" then
+			tpPanel.toggle(); return true
+		elseif body:sub(1, 4) == "chat" or body:sub(1, 3) == "cmd" then
+			cmdPanel.toggle(); return true
+		elseif body:sub(1, 3) == "tri" then
+			tripPanel.toggle(); return true
+		elseif body:sub(1, 3) == "fps" then
+			main.toggle()
+			if main.frame.Visible then main.searchBox.Text = "Show FPS" end
+			return true
+		elseif body:sub(1, 4) == "anim" then
+			if _G.AKU_ANIM then _G.AKU_ANIM.toggleGui() end
+			return true
+		end
+		return false
+	end
+
 	local function handleChat(text)
 		text = trim(text)
 		if text:sub(1, 1) ~= "!" then return end
 		local body = text:sub(2):lower()
-		local on = matchName(body, ownerNames, false)
-		if on then
-			if on == "bring" and isOwner(player) then broadcastPos() end
-			return
-		end
+		if openPartialPanel(body) then return end
 		local name, rest = matchName(body, selfNames, false)
 		if not name then return end
 		if noArgs[name] and rest ~= "" then return end
@@ -2460,16 +2537,8 @@ do
 		if text == "" then return false end
 		local bang = text:sub(1, 1) == "!"
 		local body = trim(bang and text:sub(2) or text):lower()
-		if bang then
-			local on = matchName(body, ownerNames, false)
-			if on then
-				if isOwner(player) then
-					sendChat("!" .. body)
-					if on == "bring" then broadcastPos() end
-				end
-				return true
-			end
-		end
+		if openPartialPanel(body) then return true end
+		
 		local name, rest = matchName(body, selfNames, not bang)
 		if not name then return false end
 		commands[name](rest)
@@ -2522,40 +2591,33 @@ do
 		l.Parent = cmdPanel.scroll
 	end
 
-	header("SABKE LIYE  (chat me ! ke saath, F5 search me ! ke bina bhi)")
-	row("!add naam", "friend request")
-	row("!anim / !animationpack", "Animation Packs GUI kholo")
-	row("!emotes/anim", "7yd7 Emotes/Animation GUI kholo ya band karo")
-	row("!emote naam", "Emotes GUI me naam search karo; phir result select karo")
-	row("!c naam / !vu naam", "us player ko view karo")
-	row("!cord / !cordinate", "apne coordinates 4 sec screen pe")
-	row("!delete / !dlt / !hd / !hide naam", "player hide (all bhi chalta hai)")
-	row("!dex / !mdex", "Dex Explorer load karo")
-	row("!exit / !leave", "script unload karo")
-	row("!fly / !sfly", "Fly GUI kholo")
-	row("!goto x y z", "coordinates pe TP")
-	row("!hp 173 / !health 173", "health set (0 = mar jao, inf = infinite, reset = normal)")
-	row("!iy", "Infinite Yield load karo")
-	row("!jp 100 / !jumppower 100", "jump power (reset = normal)")
-	row("!mute naam", "us player ka chat hide")
-	row("!re", "respawn")
-	row("!rj", "rejoin")
-	row("!to naam", "us player ke paas TP")
-	row("!to x y z", "coordinates pe TP")
-	row("!unc / !unvu", "view band")
-	row("!unhd / !unhide naam", "player wapas dikhao")
-	row("!unmute naam", "mute hatao")
-	row("!ws 50 / !walkspeed / !speed / !spid", "walk speed (reset = normal)")
-
-	header("OWNER COMMANDS  (sirf owners chala sakte hain, search me ! ke saath likhna)")
-	row("!bring naam", "tum owner ke paas TP ho jaoge")
-	row("!friz / !freaze naam", "freeze")
-	row("!kick naam", "tum game se leave ho jaoge")
-	row("!rjt naam", "rejoin")
-	row("!rs naam", "respawn")
-	row("!unfriz / !unfreaze naam", "unfreeze")
+	header("PUBLIC COMMANDS  (use ! in chat; F5 search also accepts commands without !)")
+	row("!add name", "Send a friend request")
+	row("!anim / !animationpack", "Open the Animation Packs panel")
+	row("!emotes/anim", "Toggle the 7yd7 Emotes/Animation panel")
+	row("!emote name", "Search for an emote, then select a result")
+	row("!c name / !vu name", "View that player")
+	row("!cord / !cordinate", "Show your coordinates for 4 seconds")
+	row("!delete / !dlt / !hd / !hide name", "Hide a player; use all to hide everyone")
+	row("!dex / !mdex", "Load Dex Explorer")
+	row("!exit / !leave", "Unload the script")
+	row("!fly / !sfly", "Open the Fly panel")
+	row("!goto x y z", "Teleport to coordinates")
+	row("!hp 173 / !health 173", "Set health (0 = zero, inf = infinite, reset = default)")
+	row("!iy", "Load Infinite Yield")
+	row("!jp 100 / !jumppower 100", "Set jump power (reset = default)")
+	row("!mute name", "Hide that player’s chat")
+	row("!re", "Respawn your character")
+	row("!rj", "Rejoin the server")
+	row("!to name", "Teleport near that player")
+	row("!to x y z", "Teleport to coordinates")
+	row("!unc / !unvu", "Stop viewing the player")
+	row("!unhd / !unhide name", "Show a hidden player again")
+	row("!unmute name", "Unmute a player")
+	row("!ws 50 / !walkspeed / !speed / !spid", "Set walk speed (reset = default)")
 
 	regMain(addButton(main.scroll, "Chat Commands", function() cmdPanel.toggle() end, 0.16))
+	regMain(addButton(main.scroll, "Settings", function() settingsPanel.toggle() end, 0.16))
 end
 
 -- MAIN PANEL BUTTONS
@@ -2567,6 +2629,18 @@ regMain(addButton(main.scroll, "Emotes/Anim", toggleEmotesMenu, 0.16))
 
 table.sort(mainButtons, function(a, b) return a.Name:lower() < b.Name:lower() end)
 for i, b in ipairs(mainButtons) do b.LayoutOrder = i end
+
+-- TAG CUSTOMIZATION (edit these values)
+-- GiveTag("Aku_http")                         -- enable a tag for this username
+-- TagTitle("Aku_http", "Aku")                -- text shown on the tag
+-- TagBgColor("Aku_http", 20, 20, 20)          -- background RGB (0-255)
+-- TagTextColor("Aku_http", 255, 255, 255)     -- text RGB (0-255)
+-- TagEffectColor("Aku_http", 255, 0, 0)       -- particle/effect RGB (0-255)
+-- TagParticle("Aku_http", "cube")            -- cube, heart, circle, triangle
+-- TagShape("Aku_http", "round")              -- rect, round, pill
+-- TagEffect("Aku_http", "stars")              -- stars, pulse, none
+-- TagFont("Aku_http", "GothamBold")           -- any valid Enum.Font name
+-- RemoveTag("Aku_http")                       -- remove the tag
 
 GiveTag("Aku_http")
 TagTitle("Aku_http", "Aku")
