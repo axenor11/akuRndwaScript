@@ -1,3 +1,4 @@
+
 local Players = game:GetService("Players")
 local player = Players.LocalPlayer
 
@@ -867,14 +868,20 @@ end
 
 trackConn(UIS.InputBegan:Connect(function(input, gameProcessed)
 	if listening then
-		if input.UserInputType ~= Enum.UserInputType.Keyboard then
-			-- Mouse buttons and touch never become keybinds; keep listening for a real key.
+		-- WASD and mouse buttons explicitly clear this bind.
+		if isForbiddenKey(input) then
+			listening.key = nil
+			listening.refresh()
+			listening = nil
 			return
 		end
+		-- Touch is ignored; it does not become a keyboard keybind.
+		if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
 		if input.KeyCode == Enum.KeyCode.Escape then
-			listening.refresh(); listening = nil; return
+			listening.refresh()
+			listening = nil
+			return
 		end
-		if isForbiddenKey(input) then return end
 		listening.key = input.KeyCode
 		listening.refresh()
 		listening = nil
@@ -918,8 +925,11 @@ do
 		local point, root = getMousePoint()
 		if not point then return end
 		if (point - root.Position).Magnitude > MAX_TP_DISTANCE then return end
-		if FTP_MODE == "instant" then teleportTo(point, nil, true, FACE_FORWARD)
-		else teleportTo(point, TP_TAP_TIME, false, FACE_FORWARD) end
+		if FTP_MODE == "instant" then
+			teleportTo(point + Vector3.new(0, 3, 0), nil, true, FACE_FORWARD)
+		else
+			teleportTo(point, TP_TAP_TIME, false, FACE_FORWARD)
+		end
 	end
 	local tpHeld, tpHoldStart, tpLast = false, 0, 0
 	addKeybind(tpPanel.scroll, "FTP", Enum.KeyCode.F,
@@ -2098,17 +2108,21 @@ do
 
 	trackConn(UIS.InputBegan:Connect(function(input, gp)
 		if flyListening then
-			if input.UserInputType ~= Enum.UserInputType.Keyboard then
-				-- Ignore all mouse buttons/touch while waiting for a keyboard key.
+			-- WASD and mouse buttons clear the Fly keybind too.
+			if isForbiddenKey(input) then
+				FLY_KEY = nil
+				flyListening = false
+				if flyKeyBtn then flyKeyBtn.Text = "Key: [None]" end
 				return
 			end
+			if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
 			if input.KeyCode == Enum.KeyCode.Escape then
 				flyListening = false
 				if flyKeyBtn then flyKeyBtn.Text = FLY_KEY and ("Key: [" .. FLY_KEY.Name .. "]") or "Key: [None]" end
 				return
 			end
-			if isForbiddenKey(input) then return end
-			FLY_KEY = input.KeyCode; flyListening = false
+			FLY_KEY = input.KeyCode
+			flyListening = false
 			if flyKeyBtn then flyKeyBtn.Text = "Key: [" .. FLY_KEY.Name .. "]" end
 			return
 		end
