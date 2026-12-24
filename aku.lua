@@ -3637,3 +3637,270 @@ do
 
     print("[Facebang] Panel loaded (Auto-Nearest fix).")
 end
+
+--==================================================
+-- AKU WELCOME ANIMATION (INTEGRATED)
+-- Uses existing player, playerGui, TweenService and allGuis.
+--==================================================
+do
+    local WELCOME_DISPLAY_TIME = 6
+    local WELCOME_FADE_IN = 1.3
+    local WELCOME_FADE_OUT = 1.4
+    local WELCOME_MAX_PARTICLES = 180
+
+    local welcomeWhite = Color3.fromRGB(255, 255, 255)
+    local welcomeRed = Color3.fromRGB(255, 35, 55)
+    local welcomeParticleColors = {
+        welcomeWhite,
+        Color3.fromRGB(190, 190, 190),
+        welcomeRed,
+        Color3.fromRGB(145, 145, 145),
+        Color3.fromRGB(180, 25, 40)
+    }
+    local welcomeCharacters = {
+        "A", "B", "C", "D", "E", "F", "G", "X", "Y", "Z", "R", "S", "K",
+        "+", "-", "×", "÷", "=", "√", "π", "∞", "∆", "θ", "λ", "Σ",
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"
+    }
+
+    local oldWelcome = playerGui:FindFirstChild("AkuParticleWelcome")
+    if oldWelcome then oldWelcome:Destroy() end
+
+    local welcomeGui = Instance.new("ScreenGui")
+    welcomeGui.Name = "AkuParticleWelcome"
+    welcomeGui.IgnoreGuiInset = true
+    welcomeGui.ResetOnSpawn = false
+    welcomeGui.DisplayOrder = 999999
+    welcomeGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    welcomeGui.Parent = playerGui
+    table.insert(allGuis, welcomeGui)
+
+    local welcomeBackground = Instance.new("Frame")
+    welcomeBackground.Name = "Background"
+    welcomeBackground.Size = UDim2.fromScale(1, 1)
+    welcomeBackground.BackgroundColor3 = Color3.new(0, 0, 0)
+    welcomeBackground.BackgroundTransparency = 1
+    welcomeBackground.BorderSizePixel = 0
+    welcomeBackground.Parent = welcomeGui
+
+    local welcomeContainer = Instance.new("Frame")
+    welcomeContainer.Name = "TextContainer"
+    welcomeContainer.AnchorPoint = Vector2.new(0.5, 0.5)
+    welcomeContainer.Position = UDim2.fromScale(0.5, 0.5)
+    welcomeContainer.Size = UDim2.new(0.96, 0, 0, 310)
+    welcomeContainer.BackgroundTransparency = 1
+    welcomeContainer.Parent = welcomeBackground
+
+    local welcomeLayout = Instance.new("UIListLayout")
+    welcomeLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    welcomeLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    welcomeLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    welcomeLayout.Padding = UDim.new(0, 12)
+    welcomeLayout.Parent = welcomeContainer
+
+    local function welcomeEscape(value)
+        value = tostring(value)
+        value = value:gsub("&", "&amp;")
+        value = value:gsub("<", "&lt;")
+        value = value:gsub(">", "&gt;")
+        value = value:gsub('"', "&quot;")
+        return value
+    end
+
+    local function welcomeColor(value, hex)
+        return '<font color="' .. hex .. '">' .. welcomeEscape(value) .. '</font>'
+    end
+
+    local function welcomeWhiteText(value)
+        return welcomeColor(value, "#FFFFFF")
+    end
+
+    local function welcomeRedText(value)
+        return welcomeColor(value, "#FF2337")
+    end
+
+    local welcomeHeading = Instance.new("TextLabel")
+    welcomeHeading.Name = "WelcomeHeading"
+    welcomeHeading.LayoutOrder = 1
+    welcomeHeading.Size = UDim2.new(1, 0, 0, 78)
+    welcomeHeading.BackgroundTransparency = 1
+    welcomeHeading.BorderSizePixel = 0
+    welcomeHeading.Font = Enum.Font.GothamBlack
+    welcomeHeading.TextSize = 52
+    welcomeHeading.TextScaled = true
+    welcomeHeading.TextColor3 = welcomeWhite
+    welcomeHeading.TextStrokeTransparency = 1
+    welcomeHeading.TextTransparency = 1
+    welcomeHeading.RichText = true
+    welcomeHeading.TextWrapped = true
+    welcomeHeading.TextXAlignment = Enum.TextXAlignment.Center
+    welcomeHeading.TextYAlignment = Enum.TextYAlignment.Center
+    welcomeHeading.Text = welcomeWhiteText("Welco") .. welcomeRedText("me") ..
+        welcomeWhiteText(" back, " .. player.DisplayName)
+    welcomeHeading.Parent = welcomeContainer
+
+    local welcomeHeadingConstraint = Instance.new("UITextSizeConstraint")
+    welcomeHeadingConstraint.MinTextSize = 28
+    welcomeHeadingConstraint.MaxTextSize = 56
+    welcomeHeadingConstraint.Parent = welcomeHeading
+
+    local welcomeDescription = Instance.new("TextLabel")
+    welcomeDescription.Name = "Description"
+    welcomeDescription.LayoutOrder = 2
+    welcomeDescription.Size = UDim2.new(1, 0, 0, 48)
+    welcomeDescription.BackgroundTransparency = 1
+    welcomeDescription.BorderSizePixel = 0
+    welcomeDescription.Font = Enum.Font.GothamBold
+    welcomeDescription.TextSize = 32
+    welcomeDescription.TextScaled = true
+    welcomeDescription.TextColor3 = welcomeWhite
+    welcomeDescription.TextTransparency = 1
+    welcomeDescription.TextStrokeTransparency = 1
+    welcomeDescription.RichText = true
+    welcomeDescription.Text = welcomeWhiteText("This is a basic sc") ..
+        welcomeRedText("rip") .. welcomeWhiteText("t")
+    welcomeDescription.Parent = welcomeContainer
+
+    local welcomeDescriptionConstraint = Instance.new("UITextSizeConstraint")
+    welcomeDescriptionConstraint.MinTextSize = 23
+    welcomeDescriptionConstraint.MaxTextSize = 34
+    welcomeDescriptionConstraint.Parent = welcomeDescription
+
+    local welcomeSocial = Instance.new("TextLabel")
+    welcomeSocial.Name = "Social"
+    welcomeSocial.LayoutOrder = 3
+    welcomeSocial.Size = UDim2.new(1, 0, 0, 42)
+    welcomeSocial.BackgroundTransparency = 1
+    welcomeSocial.BorderSizePixel = 0
+    welcomeSocial.Font = Enum.Font.GothamBold
+    welcomeSocial.TextSize = 25
+    welcomeSocial.TextScaled = true
+    welcomeSocial.TextColor3 = welcomeWhite
+    welcomeSocial.TextTransparency = 1
+    welcomeSocial.TextStrokeTransparency = 1
+    welcomeSocial.RichText = true
+    welcomeSocial.Text = welcomeWhiteText("Instagram: aku.lua   |   Discord: aku.lua")
+    welcomeSocial.Parent = welcomeContainer
+
+    local welcomeSocialConstraint = Instance.new("UITextSizeConstraint")
+    welcomeSocialConstraint.MinTextSize = 17
+    welcomeSocialConstraint.MaxTextSize = 27
+    welcomeSocialConstraint.Parent = welcomeSocial
+
+    local welcomeParticleLayer = Instance.new("Frame")
+    welcomeParticleLayer.Name = "ParticleLayer"
+    welcomeParticleLayer.Size = UDim2.fromScale(1, 1)
+    welcomeParticleLayer.BackgroundTransparency = 1
+    welcomeParticleLayer.ClipsDescendants = true
+    welcomeParticleLayer.ZIndex = 5
+    welcomeParticleLayer.Parent = welcomeBackground
+
+    local welcomeParticles = {}
+    local welcomeParticleCount = 0
+    local welcomeRunning = true
+
+    local function createWelcomeParticle()
+        if not welcomeRunning or welcomeParticleCount >= WELCOME_MAX_PARTICLES then return end
+        welcomeParticleCount += 1
+
+        local isCharacter = math.random() < 0.45
+        local particle = Instance.new("TextLabel")
+        particle.Name = "Particle"
+        particle.BackgroundTransparency = 1
+        particle.BorderSizePixel = 0
+        local particleColor = welcomeParticleColors[math.random(1, #welcomeParticleColors)]
+        particle.TextColor3 = particleColor
+        particle.TextTransparency = 1
+        particle.Font = Enum.Font.GothamBlack
+        particle.TextStrokeTransparency = 1
+        particle.ZIndex = 5
+
+        if isCharacter then
+            particle.Text = welcomeCharacters[math.random(1, #welcomeCharacters)]
+            particle.TextSize = math.random(18, 58)
+            particle.Size = UDim2.fromOffset(math.random(30, 75), math.random(30, 75))
+        else
+            particle.Text = ""
+            local dotSize = math.random(2, 23)
+            particle.Size = UDim2.fromOffset(dotSize, dotSize)
+            particle.BackgroundTransparency = 1
+            particle.BackgroundColor3 = particleColor
+            local corner = Instance.new("UICorner")
+            corner.CornerRadius = UDim.new(1, 0)
+            corner.Parent = particle
+        end
+
+        local side = math.random(1, 4)
+        local startX, startY
+        if side == 1 then
+            startX, startY = math.random(-10, 110) / 100, -0.1
+        elseif side == 2 then
+            startX, startY = math.random(-10, 110) / 100, 1.1
+        elseif side == 3 then
+            startX, startY = -0.1, math.random(0, 100) / 100
+        else
+            startX, startY = 1.1, math.random(0, 100) / 100
+        end
+
+        particle.Position = UDim2.fromScale(startX, startY)
+        particle.Rotation = math.random(-180, 180)
+        particle.Parent = welcomeParticleLayer
+        table.insert(welcomeParticles, particle)
+
+        TweenService:Create(particle, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            TextTransparency = isCharacter and 0.15 or 1,
+            BackgroundTransparency = isCharacter and 1 or 0.15
+        }):Play()
+
+        local duration = math.random(250, 650) / 100
+        TweenService:Create(particle, TweenInfo.new(duration, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
+            Position = UDim2.fromScale(math.random(-10, 110) / 100, math.random(-10, 110) / 100),
+            Rotation = particle.Rotation + math.random(-180, 180),
+            TextTransparency = 0.3,
+            BackgroundTransparency = isCharacter and 1 or 0.3
+        }):Play()
+
+        task.delay(duration, function()
+            if particle and particle.Parent then particle:Destroy() end
+            welcomeParticleCount = math.max(0, welcomeParticleCount - 1)
+        end)
+    end
+
+    -- Smoothly reveal the half-transparent background and all text.
+    local welcomeFadeInInfo = TweenInfo.new(WELCOME_FADE_IN, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+    TweenService:Create(welcomeBackground, welcomeFadeInInfo, {BackgroundTransparency = 0.5}):Play()
+    TweenService:Create(welcomeHeading, welcomeFadeInInfo, {TextTransparency = 0}):Play()
+    TweenService:Create(welcomeDescription, welcomeFadeInInfo, {TextTransparency = 0}):Play()
+    TweenService:Create(welcomeSocial, welcomeFadeInInfo, {TextTransparency = 0}):Play()
+
+    task.spawn(function()
+        while welcomeRunning do
+            for _ = 1, 3 do createWelcomeParticle() end
+            task.wait(0.035)
+        end
+    end)
+
+    task.wait(WELCOME_DISPLAY_TIME)
+    welcomeRunning = false
+
+    local welcomeFadeOutInfo = TweenInfo.new(WELCOME_FADE_OUT, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    local welcomeFadeTweens = {
+        TweenService:Create(welcomeBackground, welcomeFadeOutInfo, {BackgroundTransparency = 1}),
+        TweenService:Create(welcomeHeading, welcomeFadeOutInfo, {TextTransparency = 1}),
+        TweenService:Create(welcomeDescription, welcomeFadeOutInfo, {TextTransparency = 1}),
+        TweenService:Create(welcomeSocial, welcomeFadeOutInfo, {TextTransparency = 1})
+    }
+
+    for _, particle in ipairs(welcomeParticles) do
+        if particle and particle.Parent then
+            table.insert(welcomeFadeTweens, TweenService:Create(particle, welcomeFadeOutInfo, {
+                TextTransparency = 1,
+                BackgroundTransparency = 1
+            }))
+        end
+    end
+
+    for _, tween in ipairs(welcomeFadeTweens) do tween:Play() end
+    task.wait(WELCOME_FADE_OUT + 0.1)
+    if welcomeGui and welcomeGui.Parent then welcomeGui:Destroy() end
+end
