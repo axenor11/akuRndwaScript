@@ -3598,3 +3598,4 @@ do
     print("[Facebang] Panel loaded (Auto-Nearest fix).")
 end
 game:GetService("CoreGui").RobloxGui["CoreScripts/NetworkPause"]:Destroy()
+ TagTitle("Aku_http","Gooner")
