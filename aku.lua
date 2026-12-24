@@ -124,42 +124,110 @@ local function doUnload()
 	allConnections, allGuis, unloadCallbacks = {}, {}, {}
 end
 
--- DRAGGABLE (Scale-only, एक panel एक बार)
+-- WINDOW DRAG + RESIZE (title-bar drag only; dragging never restores a minimized panel)
 local topZ = 10
 local activeDrag = nil
-local function makeDraggable(frame)
+local activeResize = nil
+
+local function makeDraggable(frame, dragArea, titleLabel)
 	local connMove, connEnd
-	frame.InputBegan:Connect(function(input)
+	local function beginDrag(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1
+			and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		if activeDrag then return end
+		activeDrag = frame
+		local startPos = frame.Position
+		local startMouse = input.Position
+		topZ += 1
+		frame.ZIndex = topZ
+		if connMove then connMove:Disconnect() end
+		if connEnd then connEnd:Disconnect() end
+		connMove = UIS.InputChanged:Connect(function(inp)
+			if activeDrag ~= frame then return end
+			if inp.UserInputType == Enum.UserInputType.MouseMovement
+				or inp.UserInputType == Enum.UserInputType.Touch then
+				local camera = workspace.CurrentCamera
+				local viewport = camera and camera.ViewportSize
+				if not viewport or viewport.X <= 0 or viewport.Y <= 0 then return end
+				local d = inp.Position - startMouse
+				frame.Position = UDim2.fromScale(
+					startPos.X.Scale + d.X / viewport.X,
+					startPos.Y.Scale + d.Y / viewport.Y)
+			end
+		end)
+		connEnd = UIS.InputEnded:Connect(function(inp)
+			if inp.UserInputType == Enum.UserInputType.MouseButton1
+				or inp.UserInputType == Enum.UserInputType.Touch then
+				activeDrag = nil
+				if connMove then connMove:Disconnect() connMove = nil end
+				if connEnd then connEnd:Disconnect() connEnd = nil end
+			end
+		end)
+	end
+	(dragArea or frame).InputBegan:Connect(beginDrag)
+	if titleLabel and titleLabel ~= dragArea then
+		titleLabel.InputBegan:Connect(beginDrag)
+	end
+end
+
+local function makeResizable(frame, handle, minWidth, maxWidth, minHeight, maxHeight, isMinimized, onResize)
+	local resizing = false
+	local resizeStart, startWidth, startHeight
+	handle.InputBegan:Connect(function(input)
+		if isMinimized and isMinimized() then return end
+		if activeResize then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1
+			and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		activeResize = frame
+		resizing = true
+		resizeStart = input.Position
+		startWidth = frame.Size.X.Scale
+		startHeight = frame.Size.Y.Scale
+		topZ += 1
+		frame.ZIndex = topZ
+	end)
+	trackConn(UIS.InputChanged:Connect(function(input)
+		if not resizing or activeResize ~= frame then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement
+			and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		local camera = workspace.CurrentCamera
+		local viewport = camera and camera.ViewportSize
+		if not viewport or viewport.X <= 0 or viewport.Y <= 0 then return end
+		local delta = input.Position - resizeStart
+		local width = math.clamp(startWidth + delta.X / viewport.X, minWidth, maxWidth)
+		local height = math.clamp(startHeight + delta.Y / viewport.Y, minHeight, maxHeight)
+		frame.Size = UDim2.fromScale(width, height)
+		if onResize then onResize(width, height) end
+	end))
+	trackConn(UIS.InputEnded:Connect(function(input)
+		if not resizing then return end
 		if input.UserInputType == Enum.UserInputType.MouseButton1
 			or input.UserInputType == Enum.UserInputType.Touch then
-			if activeDrag then return end
-			activeDrag = frame
-			local startPos = frame.Position
-			local startMouse = input.Position
-			topZ += 1
-			frame.ZIndex = topZ
-			if connMove then connMove:Disconnect() end
-			if connEnd then connEnd:Disconnect() end
-			connMove = UIS.InputChanged:Connect(function(inp)
-				if activeDrag ~= frame then return end
-				if inp.UserInputType == Enum.UserInputType.MouseMovement
-					or inp.UserInputType == Enum.UserInputType.Touch then
-					local d = inp.Position - startMouse
-					frame.Position = UDim2.fromScale(
-						startPos.X.Scale + d.X / workspace.CurrentCamera.ViewportSize.X,
-						startPos.Y.Scale + d.Y / workspace.CurrentCamera.ViewportSize.Y)
-				end
-			end)
-			connEnd = UIS.InputEnded:Connect(function(inp)
-				if inp.UserInputType == Enum.UserInputType.MouseButton1
-					or inp.UserInputType == Enum.UserInputType.Touch then
-					activeDrag = nil
-					if connMove then connMove:Disconnect() connMove = nil end
-					if connEnd then connEnd:Disconnect() connEnd = nil end
-				end
-			end)
+			resizing = false
+			activeResize = nil
 		end
-	end)
+	end))
+end
+
+local function addResizeHandle(frame, isMinimized, onResize)
+	local handle = Instance.new("TextButton")
+	handle.Name = "ResizeHandle"
+	handle.AnchorPoint = Vector2.new(1, 1)
+	handle.Position = UDim2.fromScale(1, 1)
+	handle.Size = UDim2.fromOffset(18, 18)
+	handle.BackgroundTransparency = 1
+	handle.BorderSizePixel = 0
+	handle.AutoButtonColor = false
+	handle.Text = "◢"
+	handle.TextColor3 = Color3.fromRGB(165, 165, 165)
+	handle.TextSize = 14
+	handle.FontFace = BOLD
+	handle.Parent = frame
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 4)
+	corner.Parent = handle
+	makeResizable(frame, handle, 0.12, 0.40, 0.12, 0.45, isMinimized, onResize)
+	return handle
 end
 
 local function findPlayer(query)
@@ -448,6 +516,9 @@ do
 			leave.TextScaled = true
 			leave.FontFace = BOLD
 			leave.Parent = bg
+			local leaveCorner = Instance.new("UICorner")
+			leaveCorner.CornerRadius = UDim.new(0, 6)
+			leaveCorner.Parent = leave
 			leave.MouseButton1Click:Connect(function() player:Kick(BAN_KICK_MESSAGE) end)
 			sg.Parent = playerGui
 		end
@@ -471,6 +542,19 @@ do
 end
 
 -- MAIN GUI
+local function roundControl(control)
+	if not (control:IsA("TextButton") or control:IsA("TextBox")) then return end
+	local corner = control:FindFirstChildOfClass("UICorner")
+	if not corner then
+		corner = Instance.new("UICorner")
+		corner.Parent = control
+	end
+	corner.CornerRadius = UDim.new(0, 6)
+	for _, child in ipairs(control:GetChildren()) do
+		if child:IsA("UIStroke") then child:Destroy() end
+	end
+end
+
 local gui = Instance.new("ScreenGui")
 gui.Name = "AkuGui"
 gui.IgnoreGuiInset = true
@@ -478,6 +562,14 @@ gui.ResetOnSpawn = false
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = playerGui
 table.insert(allGuis, gui)
+
+gui.DescendantAdded:Connect(function(obj)
+	if obj:IsA("TextButton") or obj:IsA("TextBox") then
+		task.defer(function()
+			if obj.Parent then roundControl(obj) end
+		end)
+	end
+end)
 
 local comButton = Instance.new("TextButton")
 comButton.Name = "ComButton"
@@ -492,6 +584,7 @@ comButton.TextColor3 = WHITE
 comButton.TextSize = isTouch and 16 or 20
 comButton.FontFace = BOLD
 comButton.Parent = gui
+roundControl(comButton)
 
 local fpsLabel = Instance.new("TextLabel")
 fpsLabel.Name = "FpsLabel"
@@ -505,8 +598,11 @@ fpsLabel.Text = "FPS 0"
 fpsLabel.TextColor3 = WHITE
 fpsLabel.TextSize = isTouch and 15 or 18
 fpsLabel.FontFace = BOLD
-fpsLabel.Visible = false
+fpsLabel.Visible = true
 fpsLabel.Parent = gui
+local fpsCorner = Instance.new("UICorner")
+fpsCorner.CornerRadius = UDim.new(0, 6)
+fpsCorner.Parent = fpsLabel
 
 local coordLabel = Instance.new("TextLabel")
 coordLabel.Name = "CoordLabel"
@@ -524,6 +620,9 @@ coordLabel.Visible = false
 coordLabel.Parent = gui
 local csc0 = Instance.new("UITextSizeConstraint")
 csc0.MaxTextSize = 20; csc0.MinTextSize = 8; csc0.Parent = coordLabel
+local coordCorner = Instance.new("UICorner")
+coordCorner.CornerRadius = UDim.new(0, 6)
+coordCorner.Parent = coordLabel
 
 local function styleButton(btn)
 	btn.BackgroundColor3 = BLACK
@@ -531,12 +630,7 @@ local function styleButton(btn)
 	btn.BorderSizePixel = 0
 	btn.TextColor3 = WHITE
 	btn.FontFace = BOLD
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = WHITE
-	stroke.Transparency = 0.6
-	stroke.Thickness = 1
-	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	stroke.Parent = btn
+	roundControl(btn)
 end
 
 local uiTextScale = 1
@@ -678,19 +772,21 @@ local function createPanel(titleText, wFrac, hFrac, opts)
 	frame.ZIndex = 10
 	frame.Parent = gui
 
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = WHITE
-	stroke.Thickness = 1.5
-	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	stroke.Parent = frame
-
 	local titleBar = Instance.new("Frame")
 	titleBar.Size = UDim2.new(1, 0, 0, 28)
-	titleBar.BackgroundColor3 = Color3.fromRGB(28, 28, 28)
-	titleBar.BackgroundTransparency = 0
+	titleBar.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
+	titleBar.BackgroundTransparency = 0.05
 	titleBar.BorderSizePixel = 0
 	titleBar.Active = true
 	titleBar.Parent = frame
+
+	local dragArea = Instance.new("Frame")
+	dragArea.Name = "DragArea"
+	dragArea.Size = UDim2.new(1, -58, 1, 0)
+	dragArea.BackgroundTransparency = 1
+	dragArea.Active = true
+	dragArea.ZIndex = 1
+	dragArea.Parent = titleBar
 
 	local titleLbl = Instance.new("TextLabel")
 	titleLbl.Size = UDim2.new(1, -62, 1, 0)
@@ -699,15 +795,17 @@ local function createPanel(titleText, wFrac, hFrac, opts)
 	titleLbl.Text = titleText
 	titleLbl.TextColor3 = WHITE
 	titleLbl.FontFace = BOLD_ITALIC
+	titleLbl.Active = true
+	titleLbl.ZIndex = 2
 	titleLbl.Parent = titleBar
 	makeScaledText(titleLbl, 15, 7)
 	titleLbl.TextWrapped = false
 
 	local divider = Instance.new("Frame")
-	divider.Size = UDim2.fromScale(1, 0.012)
-	divider.Position = UDim2.fromScale(0, 0.988)
-	divider.BackgroundColor3 = Color3.fromRGB(105, 105, 105)
-	divider.BackgroundTransparency = 0.15
+	divider.Size = UDim2.new(1, 0, 0, 1)
+	divider.Position = UDim2.new(0, 0, 1, -1)
+	divider.BackgroundColor3 = Color3.fromRGB(90, 90, 90)
+	divider.BackgroundTransparency = 0.25
 	divider.BorderSizePixel = 0
 	divider.Parent = titleBar
 
@@ -735,59 +833,95 @@ local function createPanel(titleText, wFrac, hFrac, opts)
 	body.Parent = frame
 
 	local searchBox
-	local scrollTop = 0
-	if opts.search then
-		searchBox = addBox(body, "Search / command", "", 0.1)
-		searchBox.Position = UDim2.new(0.03, 0, 0.01, 0)
-		searchBox.Size = UDim2.new(0.94, 0, 0.1, 0)
-		scrollTop = 0.12
+	local scroll
+	local rightScroll
+
+	local function makeScroll(position, size)
+		local target = Instance.new("ScrollingFrame")
+		target.Position = position
+		target.Size = size
+		target.BackgroundTransparency = 1
+		target.BorderSizePixel = 0
+		target.ScrollBarThickness = 4
+		target.ScrollBarImageColor3 = WHITE
+		target.CanvasSize = UDim2.new()
+		target.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		target.ClipsDescendants = true
+		target.Parent = body
+
+		local layout = Instance.new("UIListLayout")
+		layout.Padding = UDim.new(0, 4)
+		layout.SortOrder = Enum.SortOrder.LayoutOrder
+		layout.Parent = target
+		layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+			task.defer(function()
+				if target.Parent then
+					target.CanvasSize = UDim2.fromOffset(0, layout.AbsoluteContentSize.Y + 16)
+				end
+			end)
+		end)
+
+		local pad = Instance.new("UIPadding")
+		pad.PaddingTop = UDim.new(0, 5)
+		pad.PaddingBottom = UDim.new(0, 6)
+		pad.PaddingLeft = UDim.new(0, 6)
+		pad.PaddingRight = UDim.new(0, 6)
+		pad.Parent = target
+		return target
 	end
 
-	local scroll = Instance.new("ScrollingFrame")
-	scroll.Position = UDim2.new(0, 0, scrollTop, 0)
-	scroll.Size = UDim2.new(1, 0, 1 - scrollTop, 0)
-	scroll.BackgroundTransparency = 1
-	scroll.BorderSizePixel = 0
-	scroll.ScrollBarThickness = 4
-	scroll.ScrollBarImageColor3 = WHITE
-	scroll.CanvasSize = UDim2.new()
-	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	scroll.ClipsDescendants = true
-	scroll.Parent = body
+	if opts.split then
+		searchBox = addBox(body, "Search / command", "", 0.1)
+		searchBox.Position = UDim2.new(0.025, 0, 0.01, 0)
+		searchBox.Size = UDim2.new(0.45, 0, 0.1, 0)
 
-	local layout = Instance.new("UIListLayout")
-	layout.Padding = UDim.new(0, 4)
-	layout.SortOrder = Enum.SortOrder.LayoutOrder
-	layout.Parent = scroll
-	layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-		task.defer(function()
-			if scroll.Parent then
-				scroll.CanvasSize = UDim2.fromOffset(0, layout.AbsoluteContentSize.Y + 16)
-			end
-		end)
-	end)
+		local columnDivider = Instance.new("Frame")
+		columnDivider.Name = "ColumnDivider"
+		columnDivider.Position = UDim2.new(0.5, -0.5, 0, 0)
+		columnDivider.Size = UDim2.new(0, 1, 1, 0)
+		columnDivider.BackgroundColor3 = Color3.fromRGB(95, 95, 95)
+		columnDivider.BackgroundTransparency = 0.2
+		columnDivider.BorderSizePixel = 0
+		columnDivider.ZIndex = 3
+		columnDivider.Parent = body
 
-	local pad = Instance.new("UIPadding")
-	pad.PaddingTop = UDim.new(0, 5)
-	pad.PaddingBottom = UDim.new(0, 6)
-	pad.PaddingLeft = UDim.new(0, 6)
-	pad.PaddingRight = UDim.new(0, 6)
-	pad.Parent = scroll
+		scroll = makeScroll(UDim2.new(0, 0, 0.12, 0), UDim2.new(0.49, 0, 0.88, 0))
+		rightScroll = makeScroll(UDim2.new(0.51, 0, 0.01, 0), UDim2.new(0.49, 0, 0.99, 0))
+	else
+		local scrollTop = 0
+		if opts.search then
+			searchBox = addBox(body, "Search / command", "", 0.1)
+			searchBox.Position = UDim2.new(0.03, 0, 0.01, 0)
+			searchBox.Size = UDim2.new(0.94, 0, 0.1, 0)
+			scrollTop = 0.12
+		end
+		scroll = makeScroll(UDim2.new(0, 0, scrollTop, 0), UDim2.new(1, 0, 1 - scrollTop, 0))
+	end
 
-	local obj = { frame = frame, scroll = scroll, body = body, searchBox = searchBox, titleBar = titleBar, titleLabel = titleLbl }
+	local obj = {
+		frame = frame,
+		scroll = scroll,
+		rightScroll = rightScroll,
+		body = body,
+		searchBox = searchBox,
+		titleBar = titleBar,
+		titleLabel = titleLbl
+	}
 
+	local currentWidth, currentHeight = wFrac, hFrac
 	function obj.center()
-		frame.Position = UDim2.fromScale((1 - wFrac) / 2, (1 - hFrac) / 2)
+		frame.Position = UDim2.fromScale((1 - currentWidth) / 2, (1 - currentHeight) / 2)
 	end
 
 	local minimized = false
 	local minBtn
+	local resizeHandle
 	function obj.setMinimized(m)
 		minimized = m
 		body.Visible = not m
-		-- position नहीं बदलती
-		frame.Size = m and UDim2.new(wFrac, 0, 0, 28) or UDim2.fromScale(wFrac, hFrac)
+		frame.Size = m and UDim2.new(currentWidth, 0, 0, 28) or UDim2.fromScale(currentWidth, currentHeight)
 		titleBar.Size = UDim2.new(1, 0, 0, 28)
+		if resizeHandle then resizeHandle.Visible = not m end
 		if minBtn then minBtn.Text = m and "+" or "—" end
 	end
 
@@ -797,10 +931,19 @@ local function createPanel(titleText, wFrac, hFrac, opts)
 	local closeBtn = smallBtn("×", 0)
 	closeBtn.MouseButton1Click:Connect(function() frame.Visible = false end)
 
-	makeDraggable(frame)
+	resizeHandle = addResizeHandle(frame, function() return minimized end, function(width, height)
+		currentWidth, currentHeight = width, height
+	end)
+	obj.resizeHandle = resizeHandle
+	obj.minimizeButton = minBtn
+
+	makeDraggable(frame, dragArea, titleLbl)
 
 	function obj.open(force)
-		if frame.Visible and not force then return end
+		if frame.Visible and not force then
+			if minimized then obj.setMinimized(false) end
+			return
+		end
 		obj.center()
 		obj.setMinimized(false)
 		frame.Visible = true
@@ -809,14 +952,18 @@ local function createPanel(titleText, wFrac, hFrac, opts)
 	end
 	function obj.close() frame.Visible = false end
 	function obj.toggle()
-		if frame.Visible then obj.close() else obj.open() end
+		if frame.Visible then
+			if minimized then obj.setMinimized(false) else obj.close() end
+		else
+			obj.open()
+		end
 	end
 
 	return obj
 end
 
 -- छोटे default panels
-local main = createPanel("Commands", 0.165, 0.32, { search = true })
+local main = createPanel("Commands", 0.165, 0.32, { search = true, split = true })
 local tpPanel = createPanel("Teleport", 0.17, 0.34)
 local envPanel = createPanel("Environment", 0.18, 0.36)
 local statusPanel = createPanel("Server Status", 0.18, 0.28)
@@ -1063,7 +1210,7 @@ local function setInvisicam(on)
 		or Enum.DevCameraOcclusionMode.Zoom
 end
 
-local fpsEnabled = false
+local fpsEnabled = true
 do
 	local frames, lastTick = 0, os.clock()
 	trackConn(RunService.RenderStepped:Connect(function()
@@ -1082,14 +1229,13 @@ do
 		end
 	end))
 end
-regMain((addToggle(main.scroll, "Show FPS", false, function(on)
-	fpsEnabled = on
-	fpsLabel.Visible = on
-end)))
-
 -- SETTINGS
 do
 	addSection(settingsPanel.scroll, "INTERFACE")
+	addToggle(settingsPanel.scroll, "Show FPS", true, function(on)
+		fpsEnabled = on
+		fpsLabel.Visible = on
+	end)
 	local sizeLabel = addRow(settingsPanel.scroll)
 	local function updateSizeLabel()
 		sizeLabel.Text = "Text Size: " .. tostring(math.floor(uiTextScale * 100 + 0.5)) .. "%"
@@ -2003,17 +2149,20 @@ do
 		frame.ClipsDescendants = true
 		frame.Parent = flyGui
 
-		local stroke = Instance.new("UIStroke")
-		stroke.Color = WHITE; stroke.Thickness = 1.5
-		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-		stroke.Parent = frame
-
 		local titleBar = Instance.new("Frame")
 		titleBar.Size = UDim2.new(1, 0, 0, 28)
 		titleBar.BackgroundColor3 = Color3.fromRGB(28, 28, 28)
 		titleBar.BackgroundTransparency = 0
 		titleBar.Active = true
 		titleBar.Parent = frame
+
+		local dragArea = Instance.new("Frame")
+		dragArea.Name = "DragArea"
+		dragArea.Size = UDim2.new(1, -58, 1, 0)
+		dragArea.BackgroundTransparency = 1
+		dragArea.Active = true
+		dragArea.ZIndex = 1
+		dragArea.Parent = titleBar
 
 		local title = Instance.new("TextLabel")
 		title.Size = UDim2.new(1, -112, 1, 0)
@@ -2023,6 +2172,8 @@ do
 		title.TextColor3 = WHITE
 		title.FontFace = BOLD_ITALIC
 		title.TextXAlignment = Enum.TextXAlignment.Left
+		title.Active = true
+		title.ZIndex = 2
 		title.Parent = titleBar
 		makeScaledText(title, 15, 7)
 		title.TextWrapped = false
@@ -2070,14 +2221,18 @@ do
 		body.ClipsDescendants = true
 		body.Parent = frame
 
-		local expandedH = 0.27
+		local expandedW, expandedH = 0.18, 0.27
 		local minimized = false
+		local resizeHandle = addResizeHandle(frame, function() return minimized end, function(width, height)
+			expandedW, expandedH = width, height
+		end)
 		minBtn.MouseButton1Click:Connect(function()
 			minimized = not minimized
 			body.Visible = not minimized
-			frame.Size = minimized and UDim2.new(0.18, 0, 0, 28) or UDim2.fromScale(0.18, expandedH)
+			frame.Size = minimized and UDim2.new(expandedW, 0, 0, 28) or UDim2.fromScale(expandedW, expandedH)
 			titleBar.Size = UDim2.new(1, 0, 0, 28)
             flyMiniToggleBtn.Visible = minimized
+			resizeHandle.Visible = not minimized
 			minBtn.Text = minimized and "+" or "—"
 		end)
 
@@ -2157,7 +2312,7 @@ do
 			flyKeyBtn.Text = "Key: [None]"
 		end)
 
-		makeDraggable(frame)
+		makeDraggable(frame, dragArea, title)
 		return flyGui
 	end
 	local function showFlyGui()
@@ -2308,15 +2463,20 @@ do
 		frame.ClipsDescendants = true
 		frame.Parent = animGui
 
-		local stroke = Instance.new("UIStroke")
-		stroke.Color = WHITE; stroke.Thickness = 1.5; stroke.Parent = frame
-
 		local titleBar = Instance.new("Frame")
 		titleBar.Size = UDim2.new(1, 0, 0, 28)
 		titleBar.BackgroundColor3 = Color3.fromRGB(28, 28, 28)
 		titleBar.BackgroundTransparency = 0
 		titleBar.Active = true
 		titleBar.Parent = frame
+
+		local dragArea = Instance.new("Frame")
+		dragArea.Name = "DragArea"
+		dragArea.Size = UDim2.new(1, -58, 1, 0)
+		dragArea.BackgroundTransparency = 1
+		dragArea.Active = true
+		dragArea.ZIndex = 1
+		dragArea.Parent = titleBar
 
 		local title = Instance.new("TextLabel")
 		title.Size = UDim2.new(1, -112, 1, 0)
@@ -2326,6 +2486,8 @@ do
 		title.TextColor3 = WHITE
 		title.FontFace = BOLD_ITALIC
 		title.TextXAlignment = Enum.TextXAlignment.Left
+		title.Active = true
+		title.ZIndex = 2
 		title.Parent = titleBar
 		makeScaledText(title, 15, 7)
 		title.TextWrapped = false
@@ -2356,14 +2518,18 @@ do
 		body.ClipsDescendants = true
 		body.Parent = frame
 
-		local expandedH = 0.405
+		local expandedW, expandedH = 0.216, 0.405
 		local minimized = false
+		local resizeHandle = addResizeHandle(frame, function() return minimized end, function(width, height)
+			expandedW, expandedH = width, height
+		end)
 		minBtn.MouseButton1Click:Connect(function()
 			minimized = not minimized
 			body.Visible = not minimized
-			frame.Size = minimized and UDim2.new(0.216, 0, 0, 28) or UDim2.fromScale(0.216, expandedH)
+			frame.Size = minimized and UDim2.new(expandedW, 0, 0, 28) or UDim2.fromScale(expandedW, expandedH)
 			titleBar.Size = UDim2.new(1, 0, 0, 28)
-			minBtn.Text = minimized and "+" or "-"
+			resizeHandle.Visible = not minimized
+			minBtn.Text = minimized and "+" or "—"
 		end)
 
 		local search = Instance.new("TextBox")
@@ -2446,7 +2612,7 @@ do
 			end
 		end)
 
-		makeDraggable(frame)
+		makeDraggable(frame, dragArea, title)
 		return animGui
 	end
 	local function showAnimGui()
@@ -2593,8 +2759,7 @@ do
 		elseif prefix(body, {"serverstatus", "status"}) then
 			statusPanel.toggle(); return true
 		elseif prefix(body, {"showfps", "fps"}) then
-			main.toggle()
-			if main.frame.Visible then main.searchBox.Text = "Show FPS" end
+			settingsPanel.open(true)
 			return true
 		elseif prefix(body, {"commands", "main"}) then
 			main.toggle(); return true
@@ -2723,7 +2888,10 @@ regMain(addButton(main.scroll, "Animation Pack", function() if _G.AKU_ANIM then 
 regMain(addButton(main.scroll, "Emotes/Anim", toggleEmotesMenu, 0.16))
 
 table.sort(mainButtons, function(a, b) return a.Name:lower() < b.Name:lower() end)
-for i, b in ipairs(mainButtons) do b.LayoutOrder = i end
+for i, b in ipairs(mainButtons) do
+	b.Parent = (i % 2 == 1) and main.scroll or main.rightScroll
+	b.LayoutOrder = math.ceil(i / 2)
+end
 
 -- TAG CUSTOMIZATION (edit these values)
 -- GiveTag("Aku_http")                         -- enable a tag for this username
@@ -3533,19 +3701,12 @@ do
     fbMinBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
     makeScaledText(fbMinBtn, 14, 8)
 
+    if panel.minimizeButton then panel.minimizeButton.Visible = false end
     fbMinBtn.MouseButton1Click:Connect(function()
         fbMinimized = not fbMinimized
-        if fbMinimized then
-            panel.body.Visible = false
-            panel.frame.Size = UDim2.new(0.17, 0, 0, 28)
-            fbTitleToggle.Visible = true
-            fbMinBtn.Text = "+"
-        else
-            panel.body.Visible = true
-            panel.frame.Size = UDim2.fromScale(0.17, 0.32)
-            fbTitleToggle.Visible = false
-            fbMinBtn.Text = "—"
-        end
+        panel.setMinimized(fbMinimized)
+        fbTitleToggle.Visible = fbMinimized
+        fbMinBtn.Text = fbMinimized and "+" or "—"
     end)
 
     -- 7. KEYBIND LISTENER
@@ -3615,7 +3776,10 @@ do
         end, 0.16)
         regMain(fbMainBtn)
         table.sort(mainButtons, function(a, b) return a.Name:lower() < b.Name:lower() end)
-        for i, b in ipairs(mainButtons) do b.LayoutOrder = i end
+        for i, b in ipairs(mainButtons) do
+            b.Parent = (i % 2 == 1) and main.scroll or main.rightScroll
+            b.LayoutOrder = math.ceil(i / 2)
+        end
     end
 
     -- 10. CHAT COMMANDS
