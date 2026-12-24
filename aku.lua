@@ -294,10 +294,45 @@ local function teleportTo(position, duration, instant, faceForwardForThisTelepor
 end
 
 local function respawn()
-	local _, char = getRoot()
-	if not char then return end
-	pcall(function() local hum = char:FindFirstChildOfClass("Humanoid"); if hum then hum.Health = 0 end end)
-	pcall(function() char:BreakJoints() end)
+	local root, char = getRoot()
+	if not root or not char then return end
+
+	-- Remember the exact position and facing direction where !re was used.
+	local returnCFrame = root.CFrame
+	local oldCharacter = char
+
+	task.spawn(function()
+		local newCharacter
+		local connection
+		connection = player.CharacterAdded:Connect(function(character)
+			if character ~= oldCharacter then
+				newCharacter = character
+				if connection then connection:Disconnect() end
+			end
+		end)
+
+		pcall(function()
+			local hum = oldCharacter:FindFirstChildOfClass("Humanoid")
+			if hum then hum.Health = 0 end
+			oldCharacter:BreakJoints()
+		end)
+
+		local deadline = os.clock() + 10
+		while not newCharacter and os.clock() < deadline do
+			task.wait()
+		end
+		if connection then connection:Disconnect() end
+		if not newCharacter then return end
+
+		local newRoot = newCharacter:WaitForChild("HumanoidRootPart", 10)
+		if not newRoot or not newRoot.Parent then return end
+		task.wait()
+		pcall(function()
+			newCharacter:PivotTo(returnCFrame)
+			newRoot.AssemblyLinearVelocity = Vector3.zero
+			newRoot.AssemblyAngularVelocity = Vector3.zero
+		end)
+	end)
 end
 local function rejoin()
 	if #Players:GetPlayers() > 1 then
@@ -932,7 +967,7 @@ do
 		end
 	end
 	local tpHeld, tpHoldStart, tpLast = false, 0, 0
-	addKeybind(tpPanel.scroll, "FTP", Enum.KeyCode.F,
+	addKeybind(tpPanel.scroll, "FTP", nil,
 		function() tpHeld = true; tpHoldStart = os.clock(); tpLast = os.clock(); mouseTP() end,
 		function() tpHeld = false end
 	)
@@ -1111,10 +1146,8 @@ do
 	end))
 	updateSizeLabel()
 
-	addSection(settingsPanel.scroll, "CAMERA")
 	addToggle(settingsPanel.scroll, "Invisicam", true, setInvisicam)
 
-	addSection(settingsPanel.scroll, "CHARACTER")
 	local antiSitEnabled = false
 	local function applyAntiSit()
 		local hum = getHumanoid()
@@ -1538,7 +1571,6 @@ do
 		end
 	end)
 
-	addSection(settingsPanel.scroll, "TAGS")
 	addToggle(settingsPanel.scroll, "Tag", true, function(on)
 		tagEnabled = on
 		for _, d in pairs(built) do d.gui.Enabled = on end
@@ -2469,7 +2501,6 @@ do
 	commands.anim = function() if _G.AKU_ANIM then _G.AKU_ANIM.toggleGui() end end
 	commands.animationpack = commands.anim
 	commands.emote = function(q) ensureEmotesLoaded(q, false) end
-	commands["emotes/anim"] = toggleEmotesMenu
 	local function leaveGame()
 		pcall(function() player:Kick("You left the game.") end)
 		doUnload()
@@ -2479,7 +2510,7 @@ do
 
 	for _, n in ipairs({ "unvu", "unc", "re", "rj", "cord", "cordinate", "coordinate",
 		"coordinates", "coords", "iy", "dex", "mdex", "fly", "sfly",
-		"anim", "animationpack", "emotes/anim", "leave", "exit" }) do
+		"anim", "animationpack", "leave", "exit" }) do
 		noArgs[n] = true
 	end
 
@@ -2505,26 +2536,47 @@ do
 	local function openPartialPanel(body)
 		body = trim(body):lower()
 		if body == "" then return false end
-		-- Panel commands behave like clicking their panel button: first call opens,
-		-- second call closes. Settings accepts short and long aliases.
-		if body == "set" or body == "sett" or body == "setting" or body == "settings"
-			or body:sub(1, 3) == "set" then
+
+		-- Panel/button aliases use prefix matching. Existing argument commands
+		-- such as !c name and !to name keep their original meaning.
+		local function prefix(value, aliases)
+			for _, alias in ipairs(aliases) do
+				if #body >= 2 and alias:sub(1, #body) == body then return true end
+				if body == alias then return true end
+			end
+			return false
+		end
+
+		if prefix(body, {"settings", "setting", "set"}) then
 			settingsPanel.toggle(); return true
-		elseif body == "en" or body:sub(1, 3) == "env" or body:sub(1, 4) == "envi" then
+		elseif prefix(body, {"environment", "env"}) then
 			envPanel.toggle(); return true
-		elseif body == "tp" or body:sub(1, 8) == "teleport" then
+		elseif prefix(body, {"teleport", "tp"}) then
 			tpPanel.toggle(); return true
-		elseif body:sub(1, 4) == "chat" or body:sub(1, 3) == "cmd" then
+		elseif prefix(body, {"chatcommands", "chatcmd", "chat"}) then
 			cmdPanel.toggle(); return true
-		elseif body:sub(1, 3) == "tri" then
+		elseif prefix(body, {"trip"}) then
 			tripPanel.toggle(); return true
-		elseif body:sub(1, 3) == "fps" then
+		elseif prefix(body, {"serverstatus", "status"}) then
+			statusPanel.toggle(); return true
+		elseif prefix(body, {"showfps", "fps"}) then
 			main.toggle()
 			if main.frame.Visible then main.searchBox.Text = "Show FPS" end
 			return true
-		elseif body:sub(1, 4) == "anim" then
+		elseif prefix(body, {"commands", "main"}) then
+			main.toggle(); return true
+		elseif prefix(body, {"infiniteyield", "iy"}) then
+			loadExternal("iy", EXT_IY, "Infinite Yield"); return true
+		elseif prefix(body, {"dexexplorer", "mdex", "dex"}) then
+			loadExternal("dex", EXT_DEX, "Dex"); return true
+		elseif prefix(body, {"fly", "sfly"}) then
+			if _G.AKU_FLY then _G.AKU_FLY.showGui() end
+			return true
+		elseif prefix(body, {"animationpack", "anim"}) then
 			if _G.AKU_ANIM then _G.AKU_ANIM.toggleGui() end
 			return true
+		elseif prefix(body, {"emotes"}) then
+			toggleEmotesMenu(); return true
 		end
 		return false
 	end
@@ -2589,14 +2641,14 @@ do
 	local function header(text) addSection(cmdPanel.scroll, text) end
 	local cmdIndex = 0
 
-	local function row(cmd, desc)
+	local function row(cmd)
 		cmdIndex += 1
 		local l = Instance.new("TextLabel")
 		l.Size = UDim2.new(1, 0, 0, 0)
 		l.AutomaticSize = Enum.AutomaticSize.Y
 		l.BackgroundTransparency = 1
 		l.RichText = true
-		l.Text = cmdIndex .. ". <b>" .. cmd .. "</b>  -  " .. desc
+		l.Text = cmdIndex .. ". <b>" .. cmd .. "</b>"
 		l.TextColor3 = WHITE
 		l.TextSize = 14
 		l.FontFace = BOLD
@@ -2605,30 +2657,26 @@ do
 		l.Parent = cmdPanel.scroll
 	end
 
-	header("PUBLIC COMMANDS  (use ! in chat; F5 search also accepts commands without !)")
-	row("!add name", "Send a friend request")
-	row("!anim / !animationpack", "Open the Animation Packs panel")
-	row("!emotes/anim", "Toggle the 7yd7 Emotes/Animation panel")
-	row("!emote name", "Search for an emote, then select a result")
-	row("!c name / !vu name", "View that player")
-	row("!cord / !cordinate", "Show your coordinates for 4 seconds")
-	row("!delete / !dlt / !hd / !hide name", "Hide a player; use all to hide everyone")
-	row("!dex / !mdex", "Load Dex Explorer")
-	row("!exit / !leave", "Unload the script")
-	row("!fly / !sfly", "Open the Fly panel")
-	row("!goto x y z", "Teleport to coordinates")
-	row("!hp 173 / !health 173", "Set health (0 = zero, inf = infinite, reset = default)")
-	row("!iy", "Load Infinite Yield")
-	row("!jp 100 / !jumppower 100", "Set jump power (reset = default)")
-	row("!mute name", "Hide that player’s chat")
-	row("!re", "Respawn your character")
-	row("!rj", "Rejoin the server")
-	row("!to name", "Teleport near that player")
-	row("!to x y z", "Teleport to coordinates")
-	row("!unc / !unvu", "Stop viewing the player")
-	row("!unhd / !unhide name", "Show a hidden player again")
-	row("!unmute name", "Unmute a player")
-	row("!ws 50 / !walkspeed / !speed / !spid", "Set walk speed (reset = default)")
+	header("CHAT COMMANDS")
+	row("!add name")
+	row("!emote name")
+	row("!c name / !vu name")
+	row("!cord / !cordinate")
+	row("!delete / !dlt / !hd / !hide name")
+	row("!dex / !mdex")
+	row("!exit / !leave")
+	row("!goto x y z")
+	row("!hp 173 / !health 173")
+	row("!iy")
+	row("!jp 100 / !jumppower 100")
+	row("!mute name")
+	row("!re")
+	row("!rj")
+	row("!to name / !to x y z")
+	row("!unc / !unvu")
+	row("!unhd / !unhide name")
+	row("!unmute name")
+	row("!ws 50 / !walkspeed / !speed / !spid")
 
 	regMain(addButton(main.scroll, "Chat Commands", function() cmdPanel.toggle() end, 0.16))
 	regMain(addButton(main.scroll, "Settings", function() settingsPanel.toggle() end, 0.16))
@@ -2660,3 +2708,892 @@ GiveTag("Aku_http")
 TagTitle("Aku_http", "Aku")
 TagParticle("Aku_http", "cube")
 TagEffectColor("Aku_http", 255, 0, 0)
+
+
+-- ═══════════════════════════════════════════════════════════════════════════════
+-- 😈 FACEBANG PANEL — Fixed Auto-Nearest Re-Target
+-- ═══════════════════════════════════════════════════════════════════════════════
+
+do
+    local FACEBANG_ANIM      = 128342454196913
+    local FACEBANG_FALLBACKS = {4555808220, 109168916859109}
+    local FACEBANG_BASE_OFFSET = CFrame.new(0, 2.5, -3.8) * CFrame.Angles(0, math.rad(180), 0)
+    local FACEBANG_BASE_OSC  = { distance = 2.9, period = 0.22 }
+
+    local fbActive        = false
+    local fbWeld          = nil
+    local fbTarget        = nil
+    local fbTargetInput   = nil
+    local fbLockBtn       = nil
+    local fbLocked        = false
+    local fbSpeed         = 1.0
+    local fbDistance      = 2.0
+    local fbKeybind       = nil
+    local fbListening     = false
+    local fbMinimized     = false
+    local fbPanel         = nil
+    local fbToggleBtn     = nil
+    local fbSpeedLbl      = nil
+    local fbDistLbl       = nil
+    local fbKeyBtn        = nil
+    local fbTitleToggle   = nil
+    local fbSearchManual  = false   -- true = user ne khud search kiya, auto update mat karo
+
+    local OriginalFPDH = workspace.FallenPartsDestroyHeight
+    if OriginalFPDH ~= OriginalFPDH or OriginalFPDH < -10000 or OriginalFPDH > 500 then
+        OriginalFPDH = -500
+    end
+
+    local sethiddenproperty = sethiddenproperty or set_hidden_property or set_hidden_prop
+
+    -- ─── HELPERS ──────────────────────────────────────────────────────────────
+    local function isSafePlayableCF(cf)
+        if not cf then return false end
+        local pos = cf.Position
+        if pos.X ~= pos.X or pos.Y ~= pos.Y or pos.Z ~= pos.Z then return false end
+        if pos.Y <= OriginalFPDH + 15 or pos.Y > 150000 then return false end
+        if pos.Magnitude > 250000 then return false end
+        return true
+    end
+
+    local function isLethalVoidCF(cf, velocity)
+        if not cf then return true end
+        local pos = cf.Position
+        if pos.X ~= pos.X or pos.Y ~= pos.Y or pos.Z ~= pos.Z then return true end
+        if pos.Magnitude > 450000 then return true end
+        local vy = velocity and velocity.Y or 0
+        if pos.Y <= (OriginalFPDH + 8) then return true end
+        if pos.Y <= (OriginalFPDH + 45) and vy < -95 then return true end
+        return false
+    end
+
+    local function fbFindFallbackSafeCF()
+        local spawnPart = workspace:FindFirstChildWhichIsA("SpawnLocation", true)
+        if spawnPart and isSafePlayableCF(spawnPart.CFrame) then
+            return spawnPart.CFrame + Vector3.new(0, 4, 0)
+        end
+        return CFrame.new(0, 35, 0)
+    end
+
+    local function forcePhysicsState(hum)
+        if not hum then return end
+        pcall(function() hum:SetStateEnabled(Enum.HumanoidStateType.Physics, true) end)
+        pcall(function() hum:ChangeState(Enum.HumanoidStateType.Physics) end)
+    end
+
+    local function fbStopDefaultTracks(c)
+        local hum = c and c:FindFirstChildOfClass("Humanoid")
+        if not hum then return end
+        local animator = hum:FindFirstChildOfClass("Animator")
+        if animator then
+            local ok, tracks = pcall(function() return animator:GetPlayingAnimationTracks() end)
+            if ok and tracks then
+                for _, t in ipairs(tracks) do
+                    pcall(function() t:Stop(0) end)
+                    pcall(function() t:Destroy() end)
+                end
+            end
+        end
+    end
+
+    local fbAnimateWasDisabled = false
+    local function fbKillAnimate(c)
+        if not c then return end
+        local animate = c:FindFirstChild("Animate")
+        if animate and not animate.Disabled then
+            animate.Disabled = true
+            fbAnimateWasDisabled = true
+        end
+        fbStopDefaultTracks(c)
+    end
+
+    local function fbRestoreAnimate(c)
+        if not fbAnimateWasDisabled then return end
+        if c then
+            local animate = c:FindFirstChild("Animate")
+            if animate then animate.Disabled = false end
+        end
+        fbAnimateWasDisabled = false
+    end
+
+    local function fbRecoverCharacterState(char, safeCF)
+        char = char or player.Character
+        if not char then return end
+        local root = char:FindFirstChild("HumanoidRootPart")
+        local hum  = char:FindFirstChildOfClass("Humanoid")
+        if root then
+            if sethiddenproperty then
+                pcall(function() sethiddenproperty(root, "PhysicsRepRootPart", nil) end)
+                pcall(function() sethiddenproperty(root, "PhysicsRepRootRef", nil) end)
+            end
+            root.Anchored = false
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+            local targetCF
+            if isSafePlayableCF(safeCF) then targetCF = safeCF
+            elseif isSafePlayableCF(root.CFrame) then targetCF = root.CFrame + Vector3.new(0, 1.5, 0)
+            else targetCF = fbFindFallbackSafeCF() end
+            if targetCF then
+                local pos = targetCF.Position
+                local _, yYaw, _ = targetCF:ToEulerAnglesYXZ()
+                root.CFrame = CFrame.new(pos) * CFrame.Angles(0, yYaw, 0)
+            end
+        end
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.Massless = false
+                if part.Name == "HumanoidRootPart" or part.Name == "Torso" or part.Name == "UpperTorso" or part.Name == "LowerTorso" or part.Name == "Head" then
+                    part.CanCollide = true
+                end
+            end
+        end
+        fbRestoreAnimate(char)
+        fbStopDefaultTracks(char)
+        if hum and hum.Health > 0 then
+            pcall(function() hum.PlatformStand = false end)
+            pcall(function() hum.Sit = false end)
+            pcall(function() hum.AutoRotate = true end)
+            pcall(function() hum:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+            pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
+        end
+    end
+
+    local function fbSafeReturnFromVoid(char, preferredCF)
+        char = char or player.Character
+        if not char then return end
+        local root = char:FindFirstChild("HumanoidRootPart")
+        local hum  = char:FindFirstChildOfClass("Humanoid")
+        local resolvedCF = isSafePlayableCF(preferredCF) and preferredCF or fbFindFallbackSafeCF()
+        local pos = resolvedCF.Position
+        local _, yYaw, _ = resolvedCF:ToEulerAnglesYXZ()
+        local cleanCF = CFrame.new(pos + Vector3.new(0, 1.2, 0)) * CFrame.Angles(0, yYaw, 0)
+        fbRecoverCharacterState(char, cleanCF)
+        if not root or not root.Parent then return end
+        task.spawn(function()
+            pcall(function()
+                root.Anchored = true
+                for _ = 1, 4 do
+                    if not root.Parent then break end
+                    root.AssemblyLinearVelocity = Vector3.zero
+                    root.AssemblyAngularVelocity = Vector3.zero
+                    root.CFrame = cleanCF
+                    RunService.Heartbeat:Wait()
+                end
+                if root.Parent then
+                    root.Anchored = false
+                    root.AssemblyLinearVelocity = Vector3.zero
+                    root.AssemblyAngularVelocity = Vector3.zero
+                    root.CFrame = cleanCF
+                end
+                if hum and hum.Parent and hum.Health > 0 then
+                    hum.PlatformStand = false
+                    hum.Sit = false
+                    hum.AutoRotate = true
+                    hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+                    hum:ChangeState(Enum.HumanoidStateType.Running)
+                end
+            end)
+        end)
+    end
+
+    -- ─── SAFE POSITION & ANTI-SIT TRACKER ─────────────────────────────────────
+    local fbLastSafeCF = nil
+    trackConn(RunService.Heartbeat:Connect(function()
+        local char = player.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum  = char and char:FindFirstChildOfClass("Humanoid")
+        if not root or not hum or hum.Health <= 0 then return end
+        if fbActive then
+            if hum.Sit then pcall(function() hum.Sit = false end) end
+            if hum.SeatPart then pcall(function() hum.Sit = false end) end
+        end
+        if not fbWeld then
+            local vel = root.AssemblyLinearVelocity.Magnitude
+            if isSafePlayableCF(root.CFrame) and vel < 110 then
+                local _, yYaw, _ = root.CFrame:ToEulerAnglesYXZ()
+                fbLastSafeCF = CFrame.new(root.Position) * CFrame.Angles(0, yYaw, 0)
+            elseif root.Position.Y <= math.max(OriginalFPDH + 22, -260) or root.Position.Magnitude > 22000 then
+                fbSafeReturnFromVoid(char, fbLastSafeCF)
+            end
+        end
+    end))
+
+    -- ─── TARGET RESOLUTION ────────────────────────────────────────────────────
+    local function fbFindPlayerCharacterAnywhere(plr)
+        if not plr then return nil end
+        if plr.Character and plr.Character.Parent then return plr.Character end
+        return plr.Character
+    end
+
+    local function fbGetNearestPlayer()
+        local myChar = player.Character
+        local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+        local myPos  = myRoot and myRoot.Position or Vector3.zero
+        local bestPlr, bestDist = nil, math.huge
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= player then
+                local c = p.Character
+                local h = c and c:FindFirstChildOfClass("Humanoid")
+                local r = c and c:FindFirstChild("HumanoidRootPart")
+                if r and r.Parent and (not h or h.Health > 0) and not isLethalVoidCF(r.CFrame, r.AssemblyLinearVelocity) then
+                    local d = (r.Position - myPos).Magnitude
+                    if d < bestDist then
+                        bestDist = d
+                        bestPlr = p
+                    end
+                end
+            end
+        end
+        return bestPlr, bestDist
+    end
+
+    local function fbPickTargetRef(char, mode)
+        if not char then return nil end
+        if mode == "head" then
+            local h = char:FindFirstChild("Head") or char:FindFirstChild("head", true)
+            if h and h:IsA("BasePart") then return h end
+        end
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if hrp and hrp:IsA("BasePart") then return hrp end
+        local torso = char:FindFirstChild("LowerTorso")
+            or char:FindFirstChild("UpperTorso")
+            or char:FindFirstChild("Torso")
+            or char.PrimaryPart
+            or char:FindFirstChild("Head")
+        if torso and torso:IsA("BasePart") then return torso end
+        return nil
+    end
+
+    -- ─── DYNAMIC HEIGHT ───────────────────────────────────────────────────────
+    local function fbGetCharacterHeightMetrics(char)
+        if not char then return { scaleY = 1.0, legH = 2.0, torsoH = 2.0, headH = 1.0 } end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        local head = char:FindFirstChild("Head")
+        local uTorso = char:FindFirstChild("UpperTorso")
+        local lTorso = char:FindFirstChild("LowerTorso")
+        local r6Torso = char:FindFirstChild("Torso")
+        local torsoH = 2.0
+        if uTorso and lTorso and uTorso:IsA("BasePart") and lTorso:IsA("BasePart") then
+            torsoH = uTorso.Size.Y + lTorso.Size.Y
+        elseif r6Torso and r6Torso:IsA("BasePart") then
+            torsoH = r6Torso.Size.Y
+        end
+        local legH = 2.0
+        if hum and hum.RigType == Enum.HumanoidRigType.R15 then
+            if hum.HipHeight and hum.HipHeight > 0.25 then legH = hum.HipHeight end
+        else
+            local rLeg = char:FindFirstChild("Right Leg") or char:FindFirstChild("Left Leg")
+            if rLeg and rLeg:IsA("BasePart") then legH = rLeg.Size.Y end
+        end
+        local headH = (head and head:IsA("BasePart") and head.Size.Y) or 1.0
+        local totalH = math.clamp(legH + torsoH + headH, 1.4, 20.0)
+        local scaleY = math.clamp(totalH / 5.0, 0.30, 3.50)
+        return { scaleY = scaleY, legH = legH, torsoH = torsoH, headH = headH, head = head }
+    end
+
+    local function fbComputeFacebangY(myChar, myRoot, targetChar, targetPart)
+        local myM = fbGetCharacterHeightMetrics(myChar)
+        local tgM = fbGetCharacterHeightMetrics(targetChar)
+        local faceRelY = 0
+        if tgM.head and tgM.head.Parent and targetPart ~= tgM.head then
+            local faceWorld = tgM.head.Position - (tgM.head.CFrame.UpVector * (tgM.head.Size.Y * 0.10))
+            local ok, rel = pcall(function() return targetPart.CFrame:PointToObjectSpace(faceWorld) end)
+            if ok and rel and rel.Y == rel.Y then
+                faceRelY = math.clamp(rel.Y, -3.0, 6.0)
+            else
+                faceRelY = (tgM.torsoH * 0.5) + (tgM.headH * 0.4)
+            end
+        elseif tgM.head and tgM.head.Parent then
+            faceRelY = -0.08 * tgM.headH + ((tgM.scaleY - 1.0) * 0.32)
+        end
+        local scaleBasedY = 2.5 * myM.scaleY
+        local desiredY = faceRelY + (scaleBasedY * 0.72) + (1.65 * myM.scaleY * 0.28)
+        return math.clamp(desiredY - 2.5, -4.5, 4.5)
+    end
+
+    -- ─── WELD CORE ────────────────────────────────────────────────────────────
+    local function fbWeldToFacebang(TargetPart, TargetPlayer)
+        local Character = player.Character
+        if not Character then return nil end
+        local Root = Character:FindFirstChild("HumanoidRootPart")
+        local Humanoid = Character:FindFirstChildOfClass("Humanoid")
+        if not Root or not Humanoid or Humanoid.Health <= 0 then return nil end
+        local TargetChar = TargetPart.Parent
+        local TargetHum  = TargetChar:FindFirstChildOfClass("Humanoid")
+        local lastSafeCF = isSafePlayableCF(Root.CFrame) and Root.CFrame or fbFindFallbackSafeCF()
+
+        pcall(function() Humanoid.Sit = false end)
+        pcall(function() Humanoid.PlatformStand = true end)
+        pcall(function() Humanoid.AutoRotate = false end)
+        forcePhysicsState(Humanoid)
+        fbKillAnimate(Character)
+        task.wait(0.02)
+
+        local AnimTrack, AnimInstance = nil, nil
+        local function ensureAnim()
+            if AnimTrack then
+                local ip = false; pcall(function() ip = AnimTrack.IsPlaying end)
+                if ip then
+                    pcall(function() AnimTrack:AdjustSpeed(math.clamp(fbSpeed, 0.2, 2.0)) end)
+                    return
+                end
+            end
+            local Animator = Character:FindFirstChildWhichIsA("Animator", true)
+            if not Animator then
+                Animator = Instance.new("Animator"); Animator.Parent = Humanoid
+            end
+            local anim = Instance.new("Animation")
+            anim.AnimationId = "rbxassetid://" .. tostring(FACEBANG_ANIM)
+            local ok, track = pcall(function() return Animator:LoadAnimation(anim) end)
+            if not ok or not track then
+                anim:Destroy()
+                for _, fid in ipairs(FACEBANG_FALLBACKS) do
+                    local fa = Instance.new("Animation")
+                    fa.AnimationId = "rbxassetid://" .. tostring(fid)
+                    local ok2, t2 = pcall(function() return Animator:LoadAnimation(fa) end)
+                    if ok2 and t2 then
+                        pcall(function() t2.Priority = Enum.AnimationPriority.Action4 end)
+                        pcall(function() t2.Looped = true end)
+                        pcall(function() t2:Play(0.1) end)
+                        AnimTrack = t2; AnimInstance = fa
+                        return
+                    end
+                    fa:Destroy()
+                end
+                return
+            end
+            pcall(function() track.Priority = Enum.AnimationPriority.Action4 end)
+            pcall(function() track.Looped = true end)
+            pcall(function() track:Play(0.1) end)
+            AnimTrack = track
+            AnimInstance = anim
+        end
+        ensureAnim()
+
+        local function applyPhaseNoclip()
+            for _, v in ipairs(Character:GetDescendants()) do
+                if v:IsA("BasePart") then
+                    v.CanCollide = false
+                    v.CanTouch = false
+                    v.Massless = true
+                    v.Anchored = false
+                end
+            end
+            if Humanoid and Humanoid.Sit then
+                pcall(function() Humanoid.Sit = false end)
+            end
+        end
+        applyPhaseNoclip()
+
+        local Weld = { destroyed = false }
+        local Conn, StepConn
+        local clock = 0
+        local missingFrames = 0
+
+        function Weld:Destroy()
+            if self.destroyed then return end
+            self.destroyed = true
+            if Conn then Conn:Disconnect() end
+            if StepConn then StepConn:Disconnect() end
+            pcall(function() player.ReplicationFocus = nil end)
+            if AnimTrack then
+                pcall(function() AnimTrack:Stop(0) end)
+                pcall(function() AnimTrack:Destroy() end)
+            end
+            if AnimInstance then pcall(function() AnimInstance:Destroy() end) end
+            if fbWeld == self then fbWeld = nil end
+            local stayCF = (Root and Root.Parent and isSafePlayableCF(Root.CFrame)) and Root.CFrame or lastSafeCF
+            fbSafeReturnFromVoid(Character, stayCF)
+        end
+
+        StepConn = RunService.Stepped:Connect(function()
+            if Weld.destroyed then return end
+            applyPhaseNoclip()
+            if Humanoid and Humanoid.Sit then
+                pcall(function() Humanoid.Sit = false end)
+            end
+        end)
+
+        Conn = RunService.Heartbeat:Connect(function(dt)
+            if not Character.Parent or Character ~= player.Character or not Root.Parent or not Humanoid.Parent or Humanoid.Health <= 0 then
+                Weld:Destroy(); return
+            end
+            if TargetPlayer and TargetPlayer.Parent ~= Players then
+                Weld:Destroy(); return
+            end
+            if TargetHum and TargetHum.Parent and TargetHum.Health <= 0 then
+                Weld:Destroy(); return
+            end
+            if not TargetPart or not TargetPart.Parent then
+                missingFrames = missingFrames + 1
+                if missingFrames > 60 then Weld:Destroy() end
+                return
+            end
+            missingFrames = 0
+            local tVel = TargetPart.AssemblyLinearVelocity
+            if isLethalVoidCF(TargetPart.CFrame, tVel) then
+                Weld:Destroy(); return
+            end
+            pcall(function() player.ReplicationFocus = TargetPart end)
+            clock = clock + (dt * math.clamp(fbSpeed, 0.2, 2.0))
+            local autoY = fbComputeFacebangY(Character, Root, TargetChar, TargetPart)
+            local basePos = FACEBANG_BASE_OFFSET.Position
+            local baseRot = FACEBANG_BASE_OFFSET - basePos
+            local dynamicOffset = CFrame.new(basePos.X, basePos.Y + autoY, -fbDistance) * baseRot
+            local phase = (math.sin(clock * (2 * math.pi) / FACEBANG_BASE_OSC.period) + 1) * 0.5
+            dynamicOffset = dynamicOffset * CFrame.new(0, 0, -FACEBANG_BASE_OSC.distance * phase)
+            Root.CFrame = TargetPart.CFrame * dynamicOffset
+            Root.AssemblyLinearVelocity = Vector3.zero
+            Root.AssemblyAngularVelocity = Vector3.zero
+            if sethiddenproperty then pcall(function()
+                sethiddenproperty(Root, "PhysicsRepRootPart", TargetPart)
+            end) end
+            pcall(function() ensureAnim() end)
+            pcall(function() if not Humanoid.PlatformStand then Humanoid.PlatformStand = true end end)
+        end)
+
+        fbWeld = Weld
+        return Weld
+    end
+
+    local function fbStopFacebang()
+        if fbWeld then pcall(function() fbWeld:Destroy() end); fbWeld = nil end
+        if player.Character then
+            pcall(function() fbSafeReturnFromVoid(player.Character, fbLastSafeCF) end)
+        end
+        fbActive = false
+    end
+
+    -- forceNearest = true → query ignore karke nearest use karo (auto-update ke liye)
+    local function fbStartFacebang(forceNearest)
+        if fbActive then return end
+        local target = nil
+        local query = fbTargetInput and fbTargetInput.Text or ""
+        query = query:gsub("^%s+", ""):gsub("%s+$", "")
+
+        if forceNearest then
+            target = fbGetNearestPlayer()
+            if target and fbTargetInput then
+                fbTargetInput.Text = target.DisplayName
+                fbSearchManual = false
+            end
+        elseif fbLocked and fbTarget and fbTarget.Parent == Players then
+            target = fbTarget
+        elseif query ~= "" and query ~= "not found" and fbSearchManual then
+            target = findPlayer(query)
+            if not target then
+                fbTargetInput.Text = "not found"
+                return
+            end
+        else
+            target = fbGetNearestPlayer()
+            if target and fbTargetInput then
+                fbTargetInput.Text = target.DisplayName
+            end
+        end
+
+        if not target then
+            fbTargetInput.Text = "not found"
+            return
+        end
+        local tChar = fbFindPlayerCharacterAnywhere(target)
+        if not tChar then
+            fbTargetInput.Text = "not found"
+            return
+        end
+        local tPart = fbPickTargetRef(tChar, "head")
+        if not tPart then
+            fbTargetInput.Text = "not found"
+            return
+        end
+        fbTarget = target
+        fbActive = true
+        local ok, err = pcall(function()
+            fbWeldToFacebang(tPart, target)
+        end)
+        if not ok then
+            fbActive = false
+        end
+    end
+
+    -- Auto nearest updater (sirf jab lock OFF ho aur manual search na ho)
+    task.spawn(function()
+        while true do
+            task.wait(0.4)
+            if fbActive and not fbLocked and not fbSearchManual then
+                local nearest = fbGetNearestPlayer()
+                if nearest and nearest ~= fbTarget then
+                    fbTarget = nearest
+                    if fbTargetInput then fbTargetInput.Text = nearest.DisplayName end
+                    -- Purana weld todo, naye target se reconnect
+                    if fbWeld then
+                        pcall(function() fbWeld:Destroy() end)
+                        fbWeld = nil
+                    end
+                    fbActive = false
+                    task.wait(0.05)
+                    fbStartFacebang(true)  -- forceNearest = true
+                end
+            end
+        end
+    end)
+
+    local function fbRefreshToggleUI()
+        if fbToggleBtn then
+            fbToggleBtn.Text = "Facebang: " .. (fbActive and "ON" or "OFF")
+            fbToggleBtn.BackgroundTransparency = fbActive and 0.2 or 0.5
+        end
+        if fbTitleToggle then
+            fbTitleToggle.Text = fbActive and "ON" or "OFF"
+            fbTitleToggle.BackgroundColor3 = fbActive and Color3.fromRGB(0, 120, 0) or Color3.fromRGB(35, 35, 35)
+        end
+    end
+
+    local function fbToggleFacebang()
+        if fbActive then
+            fbStopFacebang()
+        else
+            fbSearchManual = false  -- manual button toggle pe auto nearest
+            fbStartFacebang(false)
+        end
+        fbRefreshToggleUI()
+    end
+
+    -- ─── GUI ──────────────────────────────────────────────────────────────────
+    local panel = createPanel("Facebang", 0.17, 0.32)
+    fbPanel = panel
+
+    -- 1. ON/OFF BUTTON
+    fbToggleBtn = addButton(panel.scroll, "Facebang: OFF", function()
+        fbToggleFacebang()
+    end, 0.16)
+
+    -- 2. TARGET SEARCH BAR + LOCK BUTTON
+    local searchRow = Instance.new("Frame")
+    searchRow.Size = UDim2.new(1, 0, 0, 26)
+    searchRow.BackgroundTransparency = 1
+    searchRow.Parent = panel.scroll
+
+    local targetBox = Instance.new("TextBox")
+    targetBox.Size = UDim2.new(0.78, 0, 1, 0)
+    targetBox.Position = UDim2.new(0, 0, 0, 0)
+    targetBox.Text = ""
+    targetBox.PlaceholderText = "Search player (Enter)"
+    targetBox.ClearTextOnFocus = false
+    targetBox.Parent = searchRow
+    styleButton(targetBox)
+    makeScaledText(targetBox, 15, 8)
+    targetBox.PlaceholderColor3 = Color3.fromRGB(150, 150, 150)
+    fbTargetInput = targetBox
+
+    fbLockBtn = Instance.new("TextButton")
+    fbLockBtn.Size = UDim2.new(0.20, 0, 1, 0)
+    fbLockBtn.Position = UDim2.new(0.80, 0, 0, 0)
+    fbLockBtn.AutoButtonColor = false
+    fbLockBtn.Text = "🔓"
+    fbLockBtn.Parent = searchRow
+    styleButton(fbLockBtn)
+    makeScaledText(fbLockBtn, 14, 8)
+    fbLockBtn.MouseButton1Click:Connect(function()
+        fbLocked = not fbLocked
+        fbLockBtn.Text = fbLocked and "🔒" or "🔓"
+        fbLockBtn.BackgroundTransparency = fbLocked and 0.2 or 0.5
+        if not fbLocked then
+            -- Unlock → manual search flag reset
+            fbSearchManual = false
+        end
+    end)
+
+    targetBox.FocusLost:Connect(function(enter)
+        if not enter then return end
+        local q = targetBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
+        if q == "" then
+            fbSearchManual = false
+            if not fbLocked then
+                local nearest = fbGetNearestPlayer()
+                if nearest then
+                    fbTarget = nearest
+                    targetBox.Text = nearest.DisplayName
+                else
+                    targetBox.Text = "not found"
+                end
+            end
+            return
+        end
+        local p = findPlayer(q)
+        if p then
+            fbTarget = p
+            targetBox.Text = p.DisplayName
+            fbSearchManual = true  -- user ne khud search kiya → auto update band
+        else
+            targetBox.Text = "not found"
+            fbSearchManual = false
+        end
+    end)
+
+    targetBox.Focused:Connect(function()
+        if targetBox.Text ~= "not found" then
+            targetBox.Text = ""
+        end
+    end)
+
+    -- 3. D SLIDER
+    local distRow = Instance.new("Frame")
+    distRow.Size = UDim2.new(1, 0, 0, 24)
+    distRow.BackgroundTransparency = 1
+    distRow.Parent = panel.scroll
+
+    fbDistLbl = Instance.new("TextLabel")
+    fbDistLbl.Size = UDim2.new(0.28, 0, 1, 0)
+    fbDistLbl.BackgroundTransparency = 1
+    fbDistLbl.Text = string.format("D(%.1f)", fbDistance)
+    fbDistLbl.TextColor3 = WHITE
+    fbDistLbl.FontFace = BOLD
+    fbDistLbl.TextXAlignment = Enum.TextXAlignment.Left
+    fbDistLbl.Parent = distRow
+    makeScaledText(fbDistLbl, 14, 8)
+
+    local distTrack = Instance.new("Frame")
+    distTrack.Position = UDim2.new(0.30, 0, 0.35, 0)
+    distTrack.Size = UDim2.new(0.68, 0, 0.3, 0)
+    distTrack.BackgroundColor3 = Color3.fromRGB(90, 90, 90)
+    distTrack.BorderSizePixel = 0
+    distTrack.Parent = distRow
+
+    local distFill = Instance.new("Frame")
+    distFill.Size = UDim2.fromScale((fbDistance - 1.0) / 4.0, 1)
+    distFill.BackgroundColor3 = WHITE
+    distFill.BorderSizePixel = 0
+    distFill.Parent = distTrack
+
+    local distKnob = Instance.new("Frame")
+    distKnob.Size = UDim2.fromOffset(6, 12)
+    distKnob.Position = UDim2.new((fbDistance - 1.0) / 4.0, -3, 0.5, -6)
+    distKnob.BackgroundColor3 = WHITE
+    distKnob.BorderSizePixel = 0
+    distKnob.Parent = distTrack
+
+    local function setDistFromX(x)
+        local w = math.max(distTrack.AbsoluteSize.X, 1)
+        local pct = math.clamp((x - distTrack.AbsolutePosition.X) / w, 0, 1)
+        fbDistance = 1.0 + pct * 4.0
+        distFill.Size = UDim2.fromScale(pct, 1)
+        distKnob.Position = UDim2.new(pct, -3, 0.5, -6)
+        fbDistLbl.Text = string.format("D(%.1f)", fbDistance)
+    end
+
+    local distDragging = false
+    distTrack.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            distDragging = true
+            setDistFromX(input.Position.X)
+        end
+    end)
+    trackConn(UIS.InputChanged:Connect(function(input)
+        if distDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            setDistFromX(input.Position.X)
+        end
+    end))
+    trackConn(UIS.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            distDragging = false
+        end
+    end))
+
+    -- 4. S SLIDER
+    local speedRow = Instance.new("Frame")
+    speedRow.Size = UDim2.new(1, 0, 0, 24)
+    speedRow.BackgroundTransparency = 1
+    speedRow.Parent = panel.scroll
+
+    fbSpeedLbl = Instance.new("TextLabel")
+    fbSpeedLbl.Size = UDim2.new(0.28, 0, 1, 0)
+    fbSpeedLbl.BackgroundTransparency = 1
+    fbSpeedLbl.Text = string.format("S(%.1f)", fbSpeed)
+    fbSpeedLbl.TextColor3 = WHITE
+    fbSpeedLbl.FontFace = BOLD
+    fbSpeedLbl.TextXAlignment = Enum.TextXAlignment.Left
+    fbSpeedLbl.Parent = speedRow
+    makeScaledText(fbSpeedLbl, 14, 8)
+
+    local speedTrack = Instance.new("Frame")
+    speedTrack.Position = UDim2.new(0.30, 0, 0.35, 0)
+    speedTrack.Size = UDim2.new(0.68, 0, 0.3, 0)
+    speedTrack.BackgroundColor3 = Color3.fromRGB(90, 90, 90)
+    speedTrack.BorderSizePixel = 0
+    speedTrack.Parent = speedRow
+
+    local speedFill = Instance.new("Frame")
+    speedFill.Size = UDim2.fromScale((fbSpeed - 0.2) / 1.8, 1)
+    speedFill.BackgroundColor3 = WHITE
+    speedFill.BorderSizePixel = 0
+    speedFill.Parent = speedTrack
+
+    local speedKnob = Instance.new("Frame")
+    speedKnob.Size = UDim2.fromOffset(6, 12)
+    speedKnob.Position = UDim2.new((fbSpeed - 0.2) / 1.8, -3, 0.5, -6)
+    speedKnob.BackgroundColor3 = WHITE
+    speedKnob.BorderSizePixel = 0
+    speedKnob.Parent = speedTrack
+
+    local function setSpeedFromX(x)
+        local w = math.max(speedTrack.AbsoluteSize.X, 1)
+        local pct = math.clamp((x - speedTrack.AbsolutePosition.X) / w, 0, 1)
+        fbSpeed = 0.2 + pct * 1.8
+        speedFill.Size = UDim2.fromScale(pct, 1)
+        speedKnob.Position = UDim2.new(pct, -3, 0.5, -6)
+        fbSpeedLbl.Text = string.format("S(%.1f)", fbSpeed)
+    end
+
+    local speedDragging = false
+    speedTrack.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            speedDragging = true
+            setSpeedFromX(input.Position.X)
+        end
+    end)
+    trackConn(UIS.InputChanged:Connect(function(input)
+        if speedDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            setSpeedFromX(input.Position.X)
+        end
+    end))
+    trackConn(UIS.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            speedDragging = false
+        end
+    end))
+
+    -- 5. KEYBIND
+    fbKeyBtn = addButton(panel.scroll, "Key: [None]", function()
+        fbListening = true
+        fbKeyBtn.Text = "Key: [...]"
+    end, 0.14)
+
+    -- 6. MINIMIZE
+    fbTitleToggle = Instance.new("TextButton")
+    fbTitleToggle.Name = "FacebangTitleToggle"
+    fbTitleToggle.AnchorPoint = Vector2.new(0, 0)
+    fbTitleToggle.Position = UDim2.fromOffset(4, 4)
+    fbTitleToggle.Size = UDim2.fromOffset(44, 20)
+    fbTitleToggle.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+    fbTitleToggle.BorderSizePixel = 0
+    fbTitleToggle.AutoButtonColor = false
+    fbTitleToggle.Text = "OFF"
+    fbTitleToggle.TextColor3 = WHITE
+    fbTitleToggle.FontFace = BOLD
+    fbTitleToggle.Visible = false
+    fbTitleToggle.Parent = panel.titleBar
+    styleButton(fbTitleToggle)
+    makeScaledText(fbTitleToggle, 11, 6)
+    fbTitleToggle.MouseButton1Click:Connect(function()
+        fbToggleFacebang()
+    end)
+
+    local fbMinBtn = Instance.new("TextButton")
+    fbMinBtn.AnchorPoint = Vector2.new(1, 0)
+    fbMinBtn.Position = UDim2.new(1, -28, 0, 0)
+    fbMinBtn.Size = UDim2.fromOffset(28, 28)
+    fbMinBtn.AutoButtonColor = false
+    fbMinBtn.Text = "—"
+    fbMinBtn.Parent = panel.titleBar
+    styleButton(fbMinBtn)
+    fbMinBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+    makeScaledText(fbMinBtn, 14, 8)
+
+    fbMinBtn.MouseButton1Click:Connect(function()
+        fbMinimized = not fbMinimized
+        if fbMinimized then
+            panel.body.Visible = false
+            panel.frame.Size = UDim2.new(0.17, 0, 0, 28)
+            fbTitleToggle.Visible = true
+            fbMinBtn.Text = "+"
+        else
+            panel.body.Visible = true
+            panel.frame.Size = UDim2.fromScale(0.17, 0.32)
+            fbTitleToggle.Visible = false
+            fbMinBtn.Text = "—"
+        end
+    end)
+
+    -- 7. KEYBIND LISTENER
+    trackConn(UIS.InputBegan:Connect(function(input, gpe)
+        if fbListening then
+            if input.UserInputType == Enum.UserInputType.Keyboard then
+                if input.KeyCode == Enum.KeyCode.Escape then
+                    fbListening = false
+                    fbKeyBtn.Text = fbKeybind and ("Key: [" .. fbKeybind.Name .. "]") or "Key: [None]"
+                    return
+                end
+                fbKeybind = input.KeyCode
+                fbListening = false
+                fbKeyBtn.Text = "Key: [" .. fbKeybind.Name .. "]"
+            end
+            return
+        end
+        if gpe then return end
+        if fbKeybind and input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == fbKeybind then
+            fbToggleFacebang()
+        end
+    end))
+
+    -- 8. BODY CLICK TO TARGET
+    trackConn(UIS.InputBegan:Connect(function(input, gpe)
+        if gpe then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        local cam = workspace.CurrentCamera
+        if not cam then return end
+        local pos = input.Position
+        local ray = cam:ViewportPointToRay(pos.X, pos.Y)
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = { player.Character }
+        local result = workspace:Raycast(ray.Origin, ray.Direction * 2000, params)
+        if result and result.Instance then
+            local model = result.Instance:FindFirstAncestorOfClass("Model")
+            if model then
+                local clickedPlr = Players:GetPlayerFromCharacter(model)
+                if clickedPlr and clickedPlr ~= player then
+                    fbTarget = clickedPlr
+                    fbSearchManual = true  -- click se target set → auto update band
+                    if fbTargetInput then fbTargetInput.Text = clickedPlr.DisplayName end
+                    if fbActive then
+                        if fbWeld then pcall(function() fbWeld:Destroy() end); fbWeld = nil end
+                        fbActive = false
+                        task.wait(0.05)
+                        fbStartFacebang(false)
+                        fbRefreshToggleUI()
+                    end
+                end
+            end
+        end
+    end))
+
+    -- 9. MAIN PANEL BUTTON
+    if main and main.scroll then
+        local fbMainBtn = addButton(main.scroll, "Facebang", function()
+            panel.toggle()
+        end, 0.16)
+        regMain(fbMainBtn)
+        table.sort(mainButtons, function(a, b) return a.Name:lower() < b.Name:lower() end)
+        for i, b in ipairs(mainButtons) do b.LayoutOrder = i end
+    end
+
+    -- 10. CHAT COMMANDS
+    if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
+        trackConn(TextChatService.SendingMessage:Connect(function(msg)
+            local t = msg.Text:lower():gsub("^%s+", ""):gsub("%s+$", "")
+            if t == "!facebang" or t == "!face" then
+                panel.toggle()
+            end
+        end))
+    else
+        trackConn(player.Chatted:Connect(function(msg)
+            local t = msg:lower():gsub("^%s+", ""):gsub("%s+$", "")
+            if t == "!facebang" or t == "!face" then
+                panel.toggle()
+            end
+        end))
+    end
+
+    print("[Facebang] Panel loaded (Auto-Nearest fix).")
+end
