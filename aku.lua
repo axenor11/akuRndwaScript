@@ -1850,7 +1850,7 @@ do
 	local flyConn, flyVel, flyGyro, flyNoclipConn = nil, nil, nil, nil
 	local flyNoclipEnabled = false
 	local flySavedCollide = {}
-	local flyGui, flyKeyBtn, flyToggleBtn, flySpeedBox, flyNoclipBtn = nil, nil, nil, nil, nil
+	local flyGui, flyKeyBtn, flyToggleBtn, flySpeedBox, flyNoclipBtn, flyMiniToggleBtn = nil, nil, nil, nil, nil, nil
 	local flyAnimTrack, flyAnimObj, flyPose = nil, nil, nil
 	local function flyNoclip(char)
 		for _, p in ipairs(char:GetDescendants()) do
@@ -1917,6 +1917,11 @@ do
 			flyToggleBtn.BackgroundColor3 = BLACK
 			flyToggleBtn.TextColor3 = WHITE
 		end
+        if flyMiniToggleBtn then
+            flyMiniToggleBtn.Text = "OFF"
+            flyMiniToggleBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+            flyMiniToggleBtn.TextColor3 = WHITE
+        end
 	end
 	local function startFly()
 		local char = player.Character
@@ -1969,6 +1974,11 @@ do
 			flyToggleBtn.BackgroundColor3 = WHITE
 			flyToggleBtn.TextColor3 = BLACK
 		end
+        if flyMiniToggleBtn then
+            flyMiniToggleBtn.Text = "ON"
+            flyMiniToggleBtn.BackgroundColor3 = WHITE
+            flyMiniToggleBtn.TextColor3 = BLACK
+        end
 	end
 	local function toggleFly() if flyActive then stopFly() else startFly() end end
 	local function buildFlyGui()
@@ -2006,8 +2016,8 @@ do
 		titleBar.Parent = frame
 
 		local title = Instance.new("TextLabel")
-		title.Size = UDim2.new(1, -62, 1, 0)
-		title.Position = UDim2.fromOffset(8, 0)
+		title.Size = UDim2.new(1, -112, 1, 0)
+		title.Position = UDim2.fromOffset(52, 0)
 		title.BackgroundTransparency = 1
 		title.Text = "FLY"
 		title.TextColor3 = WHITE
@@ -2016,6 +2026,23 @@ do
 		title.Parent = titleBar
 		makeScaledText(title, 15, 7)
 		title.TextWrapped = false
+
+        -- Quick FLY ON/OFF button shown in the minimized title bar.
+        flyMiniToggleBtn = Instance.new("TextButton")
+        flyMiniToggleBtn.Name = "FlyMiniToggle"
+        flyMiniToggleBtn.Position = UDim2.fromOffset(4, 4)
+        flyMiniToggleBtn.Size = UDim2.fromOffset(44, 20)
+        flyMiniToggleBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+        flyMiniToggleBtn.BorderSizePixel = 0
+        flyMiniToggleBtn.AutoButtonColor = false
+        flyMiniToggleBtn.Text = "OFF"
+        flyMiniToggleBtn.TextColor3 = WHITE
+        flyMiniToggleBtn.FontFace = BOLD
+        flyMiniToggleBtn.Visible = false
+        flyMiniToggleBtn.Parent = titleBar
+        styleButton(flyMiniToggleBtn)
+        makeScaledText(flyMiniToggleBtn, 11, 6)
+        flyMiniToggleBtn.MouseButton1Click:Connect(toggleFly)
 
 		local close = Instance.new("TextButton")
 		close.AnchorPoint = Vector2.new(1, 0)
@@ -2050,7 +2077,8 @@ do
 			body.Visible = not minimized
 			frame.Size = minimized and UDim2.new(0.18, 0, 0, 28) or UDim2.fromScale(0.18, expandedH)
 			titleBar.Size = UDim2.new(1, 0, 0, 28)
-			minBtn.Text = minimized and "+" or "-"
+            flyMiniToggleBtn.Visible = minimized
+			minBtn.Text = minimized and "+" or "—"
 		end)
 
 		flyToggleBtn = Instance.new("TextButton")
@@ -2135,6 +2163,11 @@ do
 	local function showFlyGui()
 		buildFlyGui()
 		flyGui.Enabled = true
+        if flyMiniToggleBtn then
+            flyMiniToggleBtn.Text = flyActive and "ON" or "OFF"
+            flyMiniToggleBtn.BackgroundColor3 = flyActive and WHITE or Color3.fromRGB(35, 35, 35)
+            flyMiniToggleBtn.TextColor3 = flyActive and BLACK or WHITE
+        end
 		if flyNoclipBtn then flyNoclipBtn.Text = "NOCLIP: " .. (flyNoclipEnabled and "ON" or "OFF") end
 	end
 
@@ -2286,8 +2319,8 @@ do
 		titleBar.Parent = frame
 
 		local title = Instance.new("TextLabel")
-		title.Size = UDim2.new(1, -62, 1, 0)
-		title.Position = UDim2.fromOffset(8, 0)
+		title.Size = UDim2.new(1, -112, 1, 0)
+		title.Position = UDim2.fromOffset(52, 0)
 		title.BackgroundTransparency = 1
 		title.Text = "ANIMATION PACKS"
 		title.TextColor3 = WHITE
@@ -2698,7 +2731,7 @@ for i, b in ipairs(mainButtons) do b.LayoutOrder = i end
 -- TagBgColor("Aku_http", 20, 20, 20)          -- background RGB (0-255)
 -- TagTextColor("Aku_http", 255, 255, 255)     -- text RGB (0-255)
 -- TagEffectColor("Aku_http", 255, 0, 0)       -- particle/effect RGB (0-255)
--- TagParticle("Aku_http", "cube")            -- cube, heart, circle, triangle
+-- TagParticle("Aku_http", "heart")            -- cube, heart, circle, triangle
 -- TagShape("Aku_http", "round")              -- rect, round, pill
 -- TagEffect("Aku_http", "stars")              -- stars, pulse, none
 -- TagFont("Aku_http", "GothamBold")           -- any valid Enum.Font name
@@ -2706,7 +2739,7 @@ for i, b in ipairs(mainButtons) do b.LayoutOrder = i end
 
 GiveTag("Aku_http")
 TagTitle("Aku_http", "Aku")
-TagParticle("Aku_http", "cube")
+TagParticle("Aku_http", "heart")
 TagEffectColor("Aku_http", 255, 0, 0)
 
 
@@ -3518,6 +3551,13 @@ do
     -- 7. KEYBIND LISTENER
     trackConn(UIS.InputBegan:Connect(function(input, gpe)
         if fbListening then
+            -- WASD or a mouse-button press clears the current Facebang bind.
+            if isForbiddenKey(input) then
+                fbKeybind = nil
+                fbListening = false
+                fbKeyBtn.Text = "Key: [None]"
+                return
+            end
             if input.UserInputType == Enum.UserInputType.Keyboard then
                 if input.KeyCode == Enum.KeyCode.Escape then
                     fbListening = false
@@ -3597,5 +3637,3 @@ do
 
     print("[Facebang] Panel loaded (Auto-Nearest fix).")
 end
-game:GetService("CoreGui").RobloxGui["CoreScripts/NetworkPause"]:Destroy()
- TagTitle("Aku_http","Gooner")
