@@ -999,6 +999,8 @@ local statusPanel = createPanel("Server Status", 0.24, 0.38)
 local cmdPanel = createPanel("Chat Commands", 0.30, 0.45)
 local tripPanel = createPanel("Trip", 0.22, 0.20)
 local settingsPanel = createPanel("Settings", 0.25, 0.42)
+local hidePanel = createPanel("Hide Players", 0.36, 0.52, { search = true, split = true })
+local quickChatPanel = createPanel("Quick Chat", 0.30, 0.30)
 
 local settingsButton = Instance.new("TextButton")
 settingsButton.Name = "SettingsButton"
@@ -1017,6 +1019,34 @@ settingsButton.MouseButton1Click:Connect(function() settingsPanel.toggle() end)
 
 local mainButtons = {}
 local function regMain(btn) table.insert(mainButtons, btn); return btn end
+local refreshHidePanel
+
+-- Send a message through the active Roblox TextChatService channel.
+local function sendAkuChatMessage(message)
+	message = tostring(message or ""):gsub("[%c]", " ")
+	message = message:sub(1, 200)
+	if message == "" then return false, "Type a message first" end
+	if TextChatService.ChatVersion ~= Enum.ChatVersion.TextChatService then
+		return false, "This chat system is not supported by Quick Chat"
+	end
+	local channels = TextChatService:FindFirstChild("TextChannels")
+	if not channels then return false, "Chat channel not found" end
+	local channel = channels:FindFirstChild("RBXGeneral")
+	if not channel then
+		for _, candidate in ipairs(channels:GetChildren()) do
+			if candidate:IsA("TextChannel") then channel = candidate; break end
+		end
+	end
+	if not channel or not channel:IsA("TextChannel") then return false, "No available text channel" end
+	local ok, err = pcall(function() channel:SendAsync(message) end)
+	return ok, ok and "Sent" or tostring(err)
+end
+
+regMain(addButton(main.scroll, "Quick Chat", function() quickChatPanel.toggle() end, 0.16))
+regMain(addButton(main.scroll, "Hide", function()
+	if refreshHidePanel then refreshHidePanel() end
+	hidePanel.toggle()
+end, 0.16))
 
 comButton.MouseButton1Click:Connect(function()
 	if main.frame.Visible then main.close() else main.open(true) end
@@ -2070,25 +2100,50 @@ do
 	end, 0.16))
 end
 
--- Mute player chat
+-- Mute player voice/audio and hide their incoming text chat locally.
 local mutedUsers = {}
+local muteConnections = {}
+local function muteAudioDevice(d, state)
+	if d:IsA("AudioDeviceInput") then
+		pcall(function() d.Muted = state end)
+	end
+end
 local function setMuted(target, state)
-	mutedUsers[target.UserId] = state or nil
-	for _, d in ipairs(target:GetDescendants()) do
-		if d:IsA("AudioDeviceInput") then pcall(function() d.Muted = state end) end
+	if not target then return end
+	mutedUsers[target.UserId] = state and true or nil
+	if state then
+		for _, d in ipairs(target:GetDescendants()) do muteAudioDevice(d, true) end
+		if not muteConnections[target.UserId] then
+			muteConnections[target.UserId] = target.DescendantAdded:Connect(function(d)
+				muteAudioDevice(d, true)
+			end)
+		end
+	else
+		local conn = muteConnections[target.UserId]
+		if conn then conn:Disconnect(); muteConnections[target.UserId] = nil end
+		for _, d in ipairs(target:GetDescendants()) do muteAudioDevice(d, false) end
 	end
 end
 if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
 	TextChatService.OnIncomingMessage = function(message)
 		local src = message.TextSource
-		if not src then return nil end
-		local hide = mutedUsers[src.UserId] ~= nil
-		if hide then
-			local props = Instance.new("TextChatMessageProperties")
-			props.Text = ""; props.PrefixText = ""
-			return props
-		end
-		return nil
+		if not src or mutedUsers[src.UserId] == nil then return nil end
+		local props = Instance.new("TextChatMessageProperties")
+		props.Text = ""
+		props.PrefixText = ""
+		return props
+	end
+
+	-- Also suppress their overhead bubble text when bubble chat is enabled.
+	TextChatService.OnBubbleAdded = function(message)
+		local src = message.TextSource
+		if not src or mutedUsers[src.UserId] == nil then return nil end
+		local props = Instance.new("BubbleChatMessageProperties")
+		props.BackgroundTransparency = 1
+		props.TextTransparency = 1
+		props.TextStrokeTransparency = 1
+		props.TailVisible = false
+		return props
 	end
 end
 
@@ -2116,13 +2171,15 @@ do
 	Players.PlayerRemoving:Connect(function(p) if viewing == p then unview() end end)
 end
 
--- Hide / Unhide
+-- Hide / Unhide (hide also mutes voice and suppresses the player's chat locally)
 local hiddenPlayers = {}
 local hidePlayer, unhidePlayer
 do
 	local hideOrig = setmetatable({}, { __mode = "k" })
 	local function hideOne(d)
-		if d:IsA("BasePart") then d.LocalTransparencyModifier = 1
+		if d:IsA("BasePart") then
+			if hideOrig[d] == nil then hideOrig[d] = d.LocalTransparencyModifier end
+			d.LocalTransparencyModifier = 1
 		elseif d:IsA("Decal") or d:IsA("Texture") then
 			if hideOrig[d] == nil then hideOrig[d] = d.Transparency end
 			d.Transparency = 1
@@ -2135,7 +2192,8 @@ do
 		end
 	end
 	local function showOne(d)
-		if d:IsA("BasePart") then d.LocalTransparencyModifier = 0
+		if d:IsA("BasePart") then
+			if hideOrig[d] ~= nil then d.LocalTransparencyModifier = hideOrig[d]; hideOrig[d] = nil end
 		elseif d:IsA("Decal") or d:IsA("Texture") then
 			if hideOrig[d] ~= nil then d.Transparency = hideOrig[d]; hideOrig[d] = nil end
 		elseif d:IsA("Humanoid") then
@@ -2145,8 +2203,9 @@ do
 		end
 	end
 	hidePlayer = function(p)
-		if hiddenPlayers[p] then return end
-		local entry = { conns = {}, char = nil }
+		if not p or p == player or hiddenPlayers[p] then return end
+		local entry = { conns = {}, char = nil, wasMuted = mutedUsers[p.UserId] ~= nil }
+		setMuted(p, true)
 		hiddenPlayers[p] = entry
 		local function hookChar(char)
 			entry.char = char
@@ -2155,14 +2214,17 @@ do
 		end
 		if p.Character then hookChar(p.Character) end
 		table.insert(entry.conns, p.CharacterAdded:Connect(hookChar))
+		if refreshHidePanel then task.defer(refreshHidePanel) end
 	end
 	unhidePlayer = function(p)
 		local entry = hiddenPlayers[p]
 		if not entry then return end
+		setMuted(p, entry.wasMuted)
 		for _, c in ipairs(entry.conns) do c:Disconnect() end
 		hiddenPlayers[p] = nil
 		if entry.char then for _, d in ipairs(entry.char:GetDescendants()) do showOne(d) end end
 		if p.Character then for _, d in ipairs(p.Character:GetDescendants()) do showOne(d) end end
+		if refreshHidePanel then task.defer(refreshHidePanel) end
 	end
 	task.spawn(function()
 		while true do
@@ -2177,6 +2239,184 @@ do
 		end
 	end)
 	Players.PlayerRemoving:Connect(function(p) if hiddenPlayers[p] then unhidePlayer(p) end end)
+end
+
+-- HIDE PLAYERS PANEL: searchable player list, selected-player Hide button,
+-- adjustable nearby-hide radius (3 to 10 studs), and an Unhide list.
+do
+	local selectedPlayer = nil
+	local nearbyHideDistance = 5
+	hidePanel.searchBox.PlaceholderText = "Search player name..."
+
+	local function clearGuiItems(parent)
+		for _, child in ipairs(parent:GetChildren()) do
+			if child:IsA("GuiObject") then child:Destroy() end
+		end
+	end
+
+	local selectedLabel = addRow(hidePanel.rightScroll)
+	selectedLabel.Text = "Selected: none"
+	local hideSelectedButton = addButton(hidePanel.rightScroll, "Hide Selected", function()
+		if selectedPlayer and selectedPlayer.Parent == Players then hidePlayer(selectedPlayer) end
+	end)
+
+	addSection(hidePanel.rightScroll, "NEARBY HIDE")
+	local distanceRow = Instance.new("Frame")
+	distanceRow.Size = UDim2.new(1, 0, 0, 28)
+	distanceRow.BackgroundTransparency = 1
+	distanceRow.Parent = hidePanel.rightScroll
+	local distanceMinus = Instance.new("TextButton")
+	distanceMinus.Size = UDim2.new(0.24, 0, 1, 0)
+	distanceMinus.Text = "−"
+	distanceMinus.Parent = distanceRow
+	styleButton(distanceMinus); makeScaledText(distanceMinus, 16, 8)
+	local distanceLabel = Instance.new("TextLabel")
+	distanceLabel.Position = UDim2.new(0.27, 0, 0, 0)
+	distanceLabel.Size = UDim2.new(0.46, 0, 1, 0)
+	distanceLabel.BackgroundTransparency = 1
+	distanceLabel.TextColor3 = WHITE
+	distanceLabel.FontFace = BOLD
+	distanceLabel.Text = "3 studs"
+	distanceLabel.Parent = distanceRow
+	makeScaledText(distanceLabel, 14, 8)
+	local distancePlus = Instance.new("TextButton")
+	distancePlus.Position = UDim2.new(0.76, 0, 0, 0)
+	distancePlus.Size = UDim2.new(0.24, 0, 1, 0)
+	distancePlus.Text = "+"
+	distancePlus.Parent = distanceRow
+	styleButton(distancePlus); makeScaledText(distancePlus, 16, 8)
+	local function updateDistance()
+		distanceLabel.Text = tostring(nearbyHideDistance) .. " studs"
+		paintState(distanceMinus, nearbyHideDistance > 1)
+		paintState(distancePlus, nearbyHideDistance < 15)
+	end
+	distanceMinus.MouseButton1Click:Connect(function()
+		nearbyHideDistance = math.max(1, nearbyHideDistance - 1)
+		updateDistance()
+	end)
+	distancePlus.MouseButton1Click:Connect(function()
+		nearbyHideDistance = math.min(15, nearbyHideDistance + 1)
+		updateDistance()
+	end)
+	updateDistance()
+
+	addButton(hidePanel.rightScroll, "Hide Players In Range", function()
+		local myRoot = getRoot()
+		if not myRoot then return end
+		local hiddenCount = 0
+		for _, target in ipairs(Players:GetPlayers()) do
+			if target ~= player and not hiddenPlayers[target] then
+				local pos = playerPosition(target)
+				if pos and (pos - myRoot.Position).Magnitude <= nearbyHideDistance then
+					hidePlayer(target)
+					hiddenCount += 1
+				end
+			end
+		end
+		local sent, reason = sendAkuChatMessage("Players within " .. nearbyHideDistance .. " studs have been hidden (" .. hiddenCount .. ")")
+		if not sent then warn("[Aku Range Hide] " .. tostring(reason)) end
+	end)
+
+	addSection(hidePanel.rightScroll, "HIDDEN PLAYERS")
+	local hiddenList = Instance.new("Frame")
+	hiddenList.Name = "HiddenPlayersList"
+	hiddenList.Size = UDim2.new(1, 0, 0, 0)
+	hiddenList.AutomaticSize = Enum.AutomaticSize.Y
+	hiddenList.BackgroundTransparency = 1
+	hiddenList.Parent = hidePanel.rightScroll
+	local hiddenLayout = Instance.new("UIListLayout")
+	hiddenLayout.Padding = UDim.new(0, 4)
+	hiddenLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	hiddenLayout.Parent = hiddenList
+
+	local function rebuildHiddenList()
+		for _, child in ipairs(hiddenList:GetChildren()) do
+			if child:IsA("GuiObject") then child:Destroy() end
+		end
+		local hidden = {}
+		for target in pairs(hiddenPlayers) do
+			if target.Parent == Players then table.insert(hidden, target) end
+		end
+		table.sort(hidden, function(a, b) return a.Name:lower() < b.Name:lower() end)
+		if #hidden == 0 then
+			local empty = addRow(hiddenList)
+			empty.Text = "No hidden players"
+		else
+			for _, target in ipairs(hidden) do
+				addButton(hiddenList, "Unhide  " .. target.Name, function() unhidePlayer(target) end)
+			end
+		end
+	end
+
+	refreshHidePanel = function()
+		if selectedPlayer and selectedPlayer.Parent ~= Players then selectedPlayer = nil end
+		selectedLabel.Text = "Selected: " .. (selectedPlayer and selectedPlayer.Name or "none")
+		hideSelectedButton.Text = selectedPlayer and (hiddenPlayers[selectedPlayer] and "Already Hidden" or "Hide Selected") or "Select a Player"
+		paintState(hideSelectedButton, selectedPlayer ~= nil and not hiddenPlayers[selectedPlayer])
+		clearGuiItems(hidePanel.scroll)
+		local q = trim(hidePanel.searchBox.Text):lower()
+		local list = {}
+		for _, target in ipairs(Players:GetPlayers()) do
+			if target ~= player and (q == "" or target.Name:lower():find(q, 1, true) or target.DisplayName:lower():find(q, 1, true)) then
+				table.insert(list, target)
+			end
+		end
+		table.sort(list, function(a, b) return a.Name:lower() < b.Name:lower() end)
+		for _, target in ipairs(list) do
+			local btn = addButton(hidePanel.scroll, (selectedPlayer == target and "> " or "") .. target.DisplayName .. "  (@" .. target.Name .. ")", function()
+				selectedPlayer = target
+				refreshHidePanel()
+			end)
+			paintState(btn, selectedPlayer == target)
+		end
+		rebuildHiddenList()
+	end
+
+	hidePanel.searchBox:GetPropertyChangedSignal("Text"):Connect(refreshHidePanel)
+	Players.PlayerAdded:Connect(function() task.defer(refreshHidePanel) end)
+	Players.PlayerRemoving:Connect(function(target)
+		if selectedPlayer == target then selectedPlayer = nil end
+		task.defer(refreshHidePanel)
+	end)
+	refreshHidePanel()
+end
+
+-- QUICK CHAT PANEL: manual message entry with a strict 2-second send cooldown.
+do
+	addSection(quickChatPanel.scroll, "MESSAGE")
+	local messageBox = addBox(quickChatPanel.scroll, "Write a chat message...", "")
+	messageBox.Size = UDim2.new(1, 0, 0, 42)
+	messageBox.TextWrapped = true
+	messageBox.TextXAlignment = Enum.TextXAlignment.Left
+	local sendStatus = addRow(quickChatPanel.scroll)
+	sendStatus.Text = "Ready — 2 second gap between sends"
+	local sendButton
+	local sending = false
+	local clearOnNextFocus = false
+	messageBox.Focused:Connect(function()
+		if clearOnNextFocus then
+			messageBox.Text = ""
+			clearOnNextFocus = false
+		end
+	end)
+	sendButton = addButton(quickChatPanel.scroll, "Send Message", function()
+		if sending then return end
+		local message = trim(messageBox.Text)
+		if message == "" then
+			sendStatus.Text = "Write something first"
+			return
+		end
+		sending = true
+		sendButton.Text = "Wait 2s..."
+		local ok, result = sendAkuChatMessage(message)
+		sendStatus.Text = ok and "Message sent" or ("Not sent: " .. tostring(result))
+		if ok then clearOnNextFocus = true end
+		task.delay(2, function()
+			sending = false
+			if sendButton and sendButton.Parent then sendButton.Text = "Send Message" end
+			if sendStatus and sendStatus.Parent and ok then sendStatus.Text = "Ready" end
+		end)
+	end)
 end
 
 -- HP / WS / JP
@@ -2965,6 +3205,7 @@ do
 	commands.re = function() respawn() end
 	commands.rj = function() rejoin() end
 	commands.hide = doHide; commands.hd = doHide; commands.dlt = doHide; commands.delete = doHide
+	commands.block = doHide; commands.unblock = doUnhide
 	commands.unhide = doUnhide; commands.unhd = doUnhide
 	commands.hp = setHp; commands.health = setHp
 	commands.ws = setWs; commands.walkspeed = setWs; commands.speed = setWs; commands.spid = setWs
@@ -3138,6 +3379,9 @@ do
 
 	header("CHAT COMMANDS")
 	row("!add name")
+	row("!block playername  (hide + mute + hide chat)")
+	row("Quick Chat panel  (type message + Send; 2s cooldown)")
+	row("!unblock playername")
 	row("!emote name")
 	row("!c name / !vu name")
 	row("!cord / !cordinate")
