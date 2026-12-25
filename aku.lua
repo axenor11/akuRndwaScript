@@ -1,4 +1,5 @@
 
+
 local Players = game:GetService("Players")
 local player = Players.LocalPlayer
 
@@ -11,6 +12,8 @@ local TextChatService = game:GetService("TextChatService")
 local TeleportService = game:GetService("TeleportService")
 local StarterGui = game:GetService("StarterGui")
 local TweenService = game:GetService("TweenService")
+local MarketplaceService = game:GetService("MarketplaceService")
+local HttpService = game:GetService("HttpService")
 local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Stats = game:GetService("Stats")
@@ -1000,6 +1003,488 @@ local cmdPanel = createPanel("Chat Commands", 0.30, 0.45)
 local tripPanel = createPanel("Trip", 0.22, 0.20)
 local settingsPanel = createPanel("Settings", 0.25, 0.42)
 local hidePanel = createPanel("Hide Players", 0.36, 0.52, { search = true, split = true })
+
+
+--==================================================
+-- AKU EMOTE LOADER
+-- Uses Aku's existing panel/theme; no separate legacy GUI.
+-- Local persistence is enabled when the executor provides file APIs.
+--==================================================
+do
+    local emotePanel = createPanel("Emote Loader", 0.25, 0.38)
+    local emoteStatus
+    local speedValue = 1.00
+    local savedEmotes = {}
+    local rowById = {}
+    local currentTrack
+    local currentAnimation
+    local activePlaybackToken = 0
+    local waitingForBind = nil
+    local draggingSpeed = false
+    local SAVE_FILE = "Aku_EmoteLoader.json"
+
+    local function setStatus(message, isError)
+        if not emoteStatus or not emoteStatus.Parent then return end
+        emoteStatus.Text = tostring(message or "")
+        emoteStatus.TextColor3 = isError and Color3.fromRGB(255, 125, 125)
+            or Color3.fromRGB(175, 175, 175)
+    end
+
+    local function saveEmotes()
+        if type(writefile) ~= "function" then
+            setStatus("Local save unavailable in this executor", true)
+            return false
+        end
+        local ok, encoded = pcall(function()
+            local persistent = {}
+            for _, entry in ipairs(savedEmotes) do
+                table.insert(persistent, { id = entry.id, name = entry.name })
+            end
+            return HttpService:JSONEncode(persistent)
+        end)
+        if not ok then
+            setStatus("Could not encode saved emotes", true)
+            return false
+        end
+        local wrote = pcall(function() writefile(SAVE_FILE, encoded) end)
+        if not wrote then
+            setStatus("Could not save emotes locally", true)
+            return false
+        end
+        return true
+    end
+
+    local function parseAnimationId(input)
+        input = trim(input)
+        local id = input:match("rbxassetid://(%d+)")
+            or input:match("roblox%.com/catalog/(%d+)")
+            or input:match("roblox%.com/library/(%d+)")
+            or input:match("roblox%.com/asset/%?id=(%d+)")
+            or input:match("^%s*(%d+)%s*$")
+        id = tonumber(id)
+        if id and id > 0 and id % 1 == 0 then return id end
+        return nil
+    end
+
+    local function getAnimator()
+        local character = player.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        if not humanoid then return nil, nil end
+        local animator = humanoid:FindFirstChildOfClass("Animator")
+        if not animator then
+            animator = Instance.new("Animator")
+            animator.Parent = humanoid
+        end
+        return animator, humanoid
+    end
+
+    local function stopCurrentTrack(fadeTime)
+        activePlaybackToken += 1
+        if currentTrack then
+            pcall(function() currentTrack:Stop(fadeTime or 0.1) end)
+            pcall(function() currentTrack:Destroy() end)
+            currentTrack = nil
+        end
+        if currentAnimation then
+            pcall(function() currentAnimation:Destroy() end)
+            currentAnimation = nil
+        end
+    end
+
+    local function playEmote(entry)
+        if type(entry) ~= "table" or not tonumber(entry.id) then return end
+        local animator, humanoid = getAnimator()
+        if not animator or not humanoid then
+            setStatus("Character is not ready", true)
+            return
+        end
+
+        -- Clicking an already-playing item restarts it from the beginning.
+        stopCurrentTrack(0)
+        local token = activePlaybackToken
+        -- Match the original Emote Player's asset resolution:
+        -- GetObjects may return an Animation instance with the playable AnimationId.
+        local animationId = "rbxassetid://" .. tostring(entry.id)
+        local objectsOk, objects = pcall(function()
+            return game:GetObjects(animationId)
+        end)
+        if objectsOk and type(objects) == "table" and objects[1] then
+            local sourceObject = objects[1]
+            if sourceObject:IsA("Animation") and sourceObject.AnimationId ~= "" then
+                animationId = sourceObject.AnimationId
+            end
+        end
+
+        local animation = Instance.new("Animation")
+        animation.AnimationId = animationId
+
+        local ok, track = pcall(function()
+            return humanoid:LoadAnimation(animation)
+        end)
+        if not ok or not track then
+            animation:Destroy()
+            setStatus("Could not load this emote", true)
+            return
+        end
+
+        currentAnimation = animation
+        currentTrack = track
+        track.Priority = Enum.AnimationPriority.Action4
+        track.Looped = false
+
+        -- If playback begins while idle, stop only when movement starts.
+        -- If it begins while already moving, let it finish even if the player stops.
+        local beganMoving = humanoid.MoveDirection.Magnitude > 0.05
+        track:Play(0.10, 1, speedValue)
+        setStatus("Playing: " .. tostring(entry.name or entry.id))
+
+        local movementConnection
+        movementConnection = RunService.RenderStepped:Connect(function()
+            if token ~= activePlaybackToken or currentTrack ~= track then
+                if movementConnection then movementConnection:Disconnect() end
+                return
+            end
+            if not beganMoving and humanoid.Parent and humanoid.MoveDirection.Magnitude > 0.05 then
+                if movementConnection then movementConnection:Disconnect() end
+                stopCurrentTrack(0.10)
+                setStatus("Stopped: movement started")
+            end
+        end)
+        trackConn(movementConnection)
+
+        local stoppedConnection
+        stoppedConnection = track.Stopped:Connect(function()
+            if token ~= activePlaybackToken or currentTrack ~= track then return end
+            if movementConnection then movementConnection:Disconnect() end
+            if stoppedConnection then stoppedConnection:Disconnect() end
+            currentTrack = nil
+            if currentAnimation then
+                pcall(function() currentAnimation:Destroy() end)
+                currentAnimation = nil
+            end
+            setStatus("Finished: " .. tostring(entry.name or entry.id))
+            -- Roblox's normal Animate script resumes the default idle/movement animation.
+        end)
+        trackConn(stoppedConnection)
+    end
+
+    local function makeEmoteRow(entry, order)
+        local row = Instance.new("Frame")
+        row.Name = "Emote_" .. tostring(entry.id)
+        row.Size = UDim2.new(1, 0, 0, 42)
+        row.BackgroundColor3 = themeOffColor
+        row.BackgroundTransparency = buttonTransparency
+        row.BorderSizePixel = 0
+        row.LayoutOrder = order or 1
+        row.Parent = emotePanel.scroll
+        roundControl(row)
+
+        local playButton = Instance.new("TextButton")
+        playButton.Name = "PlayEmote"
+        playButton.Position = UDim2.fromOffset(5, 3)
+        playButton.Size = UDim2.new(1, -91, 1, -6)
+        playButton.BackgroundTransparency = 1
+        playButton.BorderSizePixel = 0
+        playButton.AutoButtonColor = false
+        playButton.Text = tostring(entry.name or "Emote") .. "  ·  " .. tostring(entry.id)
+        playButton.TextColor3 = themeTextColor
+        playButton.FontFace = BOLD
+        playButton.TextSize = 12
+        playButton.TextXAlignment = Enum.TextXAlignment.Left
+        playButton.TextTruncate = Enum.TextTruncate.AtEnd
+        playButton.Parent = row
+        playButton.MouseButton1Click:Connect(function() playEmote(entry) end)
+
+        local bindButton = Instance.new("TextButton")
+        bindButton.Name = "Keybind"
+        bindButton.AnchorPoint = Vector2.new(1, 0.5)
+        bindButton.Position = UDim2.new(1, -5, 0.5, 0)
+        bindButton.Size = UDim2.fromOffset(78, 28)
+        bindButton.AutoButtonColor = false
+        bindButton.Text = entry.keybind and ("Key: " .. entry.keybind) or "Keybind"
+        bindButton.Parent = row
+        styleButton(bindButton)
+        makeScaledText(bindButton, 11, 8)
+        bindButton.MouseButton1Click:Connect(function()
+            waitingForBind = entry
+            setStatus("Press a keyboard key for " .. tostring(entry.name) .. " (Esc cancels)")
+            bindButton.Text = "Press key..."
+        end)
+        rowById[tostring(entry.id)] = row
+        return row
+    end
+
+    local function refreshEmoteRows()
+        for _, child in ipairs(emotePanel.scroll:GetChildren()) do
+            if child:GetAttribute("AkuEmoteRow") then child:Destroy() end
+        end
+        rowById = {}
+        for i, entry in ipairs(savedEmotes) do
+            local row = makeEmoteRow(entry, 100 + i)
+            row:SetAttribute("AkuEmoteRow", true)
+        end
+    end
+
+    local function loadSavedEmotes()
+        if type(readfile) ~= "function" then
+            setStatus("Local save unavailable; this executor has no file read API", true)
+            return
+        end
+        local ok, raw = pcall(function() return readfile(SAVE_FILE) end)
+        if not ok or type(raw) ~= "string" or raw == "" then return end
+        local decodedOk, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+        if not decodedOk or type(decoded) ~= "table" then
+            setStatus("Saved emote file could not be read", true)
+            return
+        end
+        for _, entry in ipairs(decoded) do
+            local id = tonumber(entry.id)
+            if id and id > 0 and type(entry.name) == "string" then
+                table.insert(savedEmotes, {
+                    id = id,
+                    name = entry.name,
+                    keybind = nil
+                })
+            end
+        end
+    end
+
+    local idBox = addBox(emotePanel.scroll, "Enter Emote ID or URL...", "")
+    idBox.Size = UDim2.new(1, 0, 0, 30)
+    idBox.LayoutOrder = 1
+
+    local addEmoteButton = addButton(emotePanel.scroll, "Add Emote", nil)
+    addEmoteButton.LayoutOrder = 2
+
+    local speedFrame = Instance.new("Frame")
+    speedFrame.Name = "SpeedSlider"
+    speedFrame.Size = UDim2.new(1, 0, 0, 62)
+    speedFrame.BackgroundTransparency = 1
+    speedFrame.LayoutOrder = 3
+    speedFrame.Parent = emotePanel.scroll
+
+    local speedLabel = Instance.new("TextLabel")
+    speedLabel.Size = UDim2.new(1, 0, 0, 20)
+    speedLabel.BackgroundTransparency = 1
+    speedLabel.Text = "Speed: 1.00x"
+    speedLabel.TextColor3 = WHITE
+    speedLabel.FontFace = BOLD
+    speedLabel.TextSize = 13
+    speedLabel.TextXAlignment = Enum.TextXAlignment.Left
+    speedLabel.Parent = speedFrame
+
+    local speedBar = Instance.new("TextButton")
+    speedBar.Name = "SliderBar"
+    speedBar.Position = UDim2.fromOffset(5, 34)
+    speedBar.Size = UDim2.new(1, -10, 0, 10)
+    speedBar.BackgroundColor3 = Color3.fromRGB(75, 75, 75)
+    speedBar.BorderSizePixel = 0
+    speedBar.Text = ""
+    speedBar.AutoButtonColor = false
+    speedBar.Parent = speedFrame
+    roundControl(speedBar)
+
+    local speedFill = Instance.new("Frame")
+    speedFill.Size = UDim2.new(0.5, 0, 1, 0)
+    speedFill.BackgroundColor3 = themeOnColor
+    speedFill.BorderSizePixel = 0
+    speedFill.Parent = speedBar
+    roundControl(speedFill)
+
+    local speedThumb = Instance.new("Frame")
+    speedThumb.AnchorPoint = Vector2.new(0.5, 0.5)
+    speedThumb.Position = UDim2.new(0.5, 0, 0.5, 0)
+    speedThumb.Size = UDim2.fromOffset(16, 16)
+    speedThumb.BackgroundColor3 = WHITE
+    speedThumb.BorderSizePixel = 0
+    speedThumb.Parent = speedBar
+    roundControl(speedThumb)
+
+    local speedInput = Instance.new("TextBox")
+    speedInput.AnchorPoint = Vector2.new(1, 0)
+    speedInput.Position = UDim2.new(1, 0, 0, 0)
+    speedInput.Size = UDim2.fromOffset(58, 22)
+    speedInput.BackgroundColor3 = themeOffColor
+    speedInput.BackgroundTransparency = buttonTransparency
+    speedInput.BorderSizePixel = 0
+    speedInput.Text = "1.00"
+    speedInput.TextColor3 = WHITE
+    speedInput.FontFace = BOLD
+    speedInput.TextSize = 12
+    speedInput.ClearTextOnFocus = false
+    speedInput.Parent = speedFrame
+    roundControl(speedInput)
+
+    local function setSpeed(value)
+        speedValue = math.clamp(math.floor((value * 100) + 0.5) / 100, 0, 5)
+        local ratio = speedValue / 5
+        speedLabel.Text = string.format("Speed: %.2fx", speedValue)
+        speedInput.Text = string.format("%.2f", speedValue)
+        speedFill.Size = UDim2.new(ratio, 0, 1, 0)
+        speedThumb.Position = UDim2.new(ratio, 0, 0.5, 0)
+        if currentTrack and currentTrack.IsPlaying then
+            pcall(function() currentTrack:AdjustSpeed(speedValue) end)
+        end
+    end
+
+    local function updateSpeedFromX(x)
+        local width = speedBar.AbsoluteSize.X
+        if width <= 0 then return end
+        local ratio = math.clamp((x - speedBar.AbsolutePosition.X) / width, 0, 1)
+        setSpeed(ratio * 5)
+    end
+
+    speedBar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            draggingSpeed = true
+            updateSpeedFromX(input.Position.X)
+        end
+    end)
+    speedThumb.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            draggingSpeed = true
+            updateSpeedFromX(input.Position.X)
+        end
+    end)
+    trackConn(UIS.InputChanged:Connect(function(input)
+        if draggingSpeed and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            updateSpeedFromX(input.Position.X)
+        end
+    end))
+    trackConn(UIS.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            draggingSpeed = false
+        end
+    end))
+    speedInput.FocusLost:Connect(function()
+        local value = tonumber(speedInput.Text)
+        if value then setSpeed(value) else setSpeed(speedValue) end
+    end)
+    setSpeed(speedValue)
+
+    emoteStatus = Instance.new("TextLabel")
+    emoteStatus.Name = "Status"
+    emoteStatus.Size = UDim2.new(1, 0, 0, 24)
+    emoteStatus.BackgroundTransparency = 1
+    emoteStatus.Text = "Enter an animation ID to add an emote"
+    emoteStatus.TextColor3 = Color3.fromRGB(175, 175, 175)
+    emoteStatus.FontFace = BOLD
+    emoteStatus.TextSize = 11
+    emoteStatus.TextWrapped = true
+    emoteStatus.TextXAlignment = Enum.TextXAlignment.Left
+    emoteStatus.LayoutOrder = 4
+    emoteStatus.Parent = emotePanel.scroll
+
+    local savedHeader = addSection(emotePanel.scroll, "SAVED EMOTES  ·  Click a name to play")
+    savedHeader.LayoutOrder = 5
+
+    local function addEmoteFromInput()
+        local id = parseAnimationId(idBox.Text)
+        if not id then
+            setStatus("Not Found — enter a valid animation ID or URL", true)
+            return
+        end
+        for _, entry in ipairs(savedEmotes) do
+            if tonumber(entry.id) == id then
+                setStatus("Already saved: " .. tostring(entry.name))
+                return
+            end
+        end
+        setStatus("Checking emote...")
+        task.spawn(function()
+            local ok, info = pcall(function()
+                return MarketplaceService:GetProductInfo(id, Enum.InfoType.Asset)
+            end)
+            -- Accept catalog emotes as well as standalone Animation assets.
+            -- The previous check only accepted AssetTypeId 24 and rejected emote assets.
+            if not ok or type(info) ~= "table"
+                or type(info.Name) ~= "string" or info.Name == "" then
+                setStatus("Not Found", true)
+                return
+            end
+            local entry = { id = id, name = info.Name, keybind = nil }
+            table.insert(savedEmotes, entry)
+            makeEmoteRow(entry, 100 + #savedEmotes):SetAttribute("AkuEmoteRow", true)
+            if saveEmotes() then
+                setStatus("Added: " .. info.Name)
+            else
+                setStatus("Added: " .. info.Name .. " (local saving unavailable)", true)
+            end
+            idBox.Text = ""
+        end)
+    end
+    addEmoteButton.MouseButton1Click:Connect(addEmoteFromInput)
+    idBox.FocusLost:Connect(function(enterPressed)
+        if enterPressed then addEmoteFromInput() end
+    end)
+
+    loadSavedEmotes()
+    refreshEmoteRows()
+    if #savedEmotes > 0 then setStatus("Loaded " .. #savedEmotes .. " saved emote(s)") end
+
+    trackConn(UIS.InputBegan:Connect(function(input, gameProcessed)
+        if waitingForBind then
+            local inputName = input.UserInputType.Name
+            local isMouseButton = inputName:match("^MouseButton%d+$") ~= nil
+            local isWASD = input.UserInputType == Enum.UserInputType.Keyboard
+                and (input.KeyCode == Enum.KeyCode.W or input.KeyCode == Enum.KeyCode.A
+                or input.KeyCode == Enum.KeyCode.S or input.KeyCode == Enum.KeyCode.D)
+            if isMouseButton or isWASD then
+                waitingForBind.keybind = nil
+                waitingForBind = nil
+                refreshEmoteRows()
+                setStatus("Keybind removed — WASD and mouse buttons are not allowed")
+                return
+            end
+            if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+            if input.KeyCode == Enum.KeyCode.Escape then
+                waitingForBind = nil
+                refreshEmoteRows()
+                setStatus("Keybind cancelled")
+                return
+            end
+            local keyName = input.KeyCode.Name
+            if keyName == "Unknown" then return end
+            local target = waitingForBind
+            for _, entry in ipairs(savedEmotes) do
+                if entry ~= target and entry.keybind == keyName then entry.keybind = nil end
+            end
+            target.keybind = keyName
+            waitingForBind = nil
+            refreshEmoteRows()
+            setStatus("Keybind set for this session: " .. keyName)
+            return
+        end
+        if gameProcessed then return end
+        if UIS:GetFocusedTextBox() then return end
+        if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+        for _, entry in ipairs(savedEmotes) do
+            if entry.keybind and entry.keybind == input.KeyCode.Name then
+                playEmote(entry)
+                break
+            end
+        end
+    end))
+
+    trackConn(player.CharacterAdded:Connect(function()
+        stopCurrentTrack(0)
+        setStatus("Character respawned")
+    end))
+    registerUnload(function()
+        stopCurrentTrack(0)
+        waitingForBind = nil
+    end)
+
+    -- Expose the panel for the command dispatcher below.
+    _G.AKU_EMOTE_LOADER = {
+        open = function() emotePanel.open(true) end,
+        toggle = function() emotePanel.toggle() end
+    }
+end
 local quickChatPanel = createPanel("Quick Chat", 0.30, 0.30)
 
 local settingsButton = Instance.new("TextButton")
@@ -1043,6 +1528,9 @@ local function sendAkuChatMessage(message)
 end
 
 regMain(addButton(main.scroll, "Quick Chat", function() quickChatPanel.toggle() end, 0.16))
+regMain(addButton(main.scroll, "Emote Loader", function()
+    if _G.AKU_EMOTE_LOADER then _G.AKU_EMOTE_LOADER.toggle() end
+end, 0.16))
 regMain(addButton(main.scroll, "Hide", function()
 	if refreshHidePanel then refreshHidePanel() end
 	hidePanel.toggle()
@@ -2383,40 +2871,82 @@ end
 
 -- QUICK CHAT PANEL: manual message entry with a strict 2-second send cooldown.
 do
-	addSection(quickChatPanel.scroll, "MESSAGE")
-	local messageBox = addBox(quickChatPanel.scroll, "Write a chat message...", "")
-	messageBox.Size = UDim2.new(1, 0, 0, 42)
-	messageBox.TextWrapped = true
-	messageBox.TextXAlignment = Enum.TextXAlignment.Left
-	local sendStatus = addRow(quickChatPanel.scroll)
-	sendStatus.Text = "Ready — 2 second gap between sends"
-	local sendButton
-	local sending = false
-	local clearOnNextFocus = false
-	messageBox.Focused:Connect(function()
-		if clearOnNextFocus then
-			messageBox.Text = ""
-			clearOnNextFocus = false
-		end
-	end)
-	sendButton = addButton(quickChatPanel.scroll, "Send Message", function()
-		if sending then return end
-		local message = trim(messageBox.Text)
-		if message == "" then
-			sendStatus.Text = "Write something first"
-			return
-		end
-		sending = true
-		sendButton.Text = "Wait 2s..."
-		local ok, result = sendAkuChatMessage(message)
-		sendStatus.Text = ok and "Message sent" or ("Not sent: " .. tostring(result))
-		if ok then clearOnNextFocus = true end
-		task.delay(2, function()
-			sending = false
-			if sendButton and sendButton.Parent then sendButton.Text = "Send Message" end
-			if sendStatus and sendStatus.Parent and ok then sendStatus.Text = "Ready" end
-		end)
-	end)
+    addSection(quickChatPanel.scroll, "MESSAGE")
+    local messageBox = addBox(quickChatPanel.scroll, "Write a chat message...", "")
+    messageBox.Size = UDim2.new(1, 0, 0, 42)
+    messageBox.TextWrapped = true
+    messageBox.TextXAlignment = Enum.TextXAlignment.Left
+    local sendStatus = addRow(quickChatPanel.scroll)
+    sendStatus.Text = "Ready — 2 second gap between sends"
+
+    local sending = false
+    local clearOnNextFocus = false
+    messageBox.Focused:Connect(function()
+        if clearOnNextFocus then
+            messageBox.Text = ""
+            clearOnNextFocus = false
+        end
+    end)
+
+    local sendRow = Instance.new("Frame")
+    sendRow.Name = "SendMessageKeybindRow"
+    sendRow.Size = UDim2.new(1, 0, 0, 28)
+    sendRow.BackgroundTransparency = 1
+    sendRow.Parent = quickChatPanel.scroll
+
+    local sendButton = Instance.new("TextButton")
+    sendButton.Name = "SendMessage"
+    sendButton.Size = UDim2.new(0.68, -3, 1, 0)
+    sendButton.AutoButtonColor = false
+    sendButton.Text = "Send Message"
+    sendButton.Parent = sendRow
+    styleButton(sendButton)
+    makeScaledText(sendButton, 15, 6)
+
+    local sendKeyButton = Instance.new("TextButton")
+    sendKeyButton.Name = "SendMessageKeybind"
+    sendKeyButton.Position = UDim2.new(0.70, 0, 0, 0)
+    sendKeyButton.Size = UDim2.new(0.30, 0, 1, 0)
+    sendKeyButton.AutoButtonColor = false
+    sendKeyButton.Text = "[None]"
+    sendKeyButton.Parent = sendRow
+    styleButton(sendKeyButton)
+    makeScaledText(sendKeyButton, 13, 6)
+
+    local function sendMessage()
+        if sending then return end
+        local message = trim(messageBox.Text)
+        if message == "" then
+            sendStatus.Text = "Write something first"
+            return
+        end
+        sending = true
+        sendButton.Text = "Wait 2s..."
+        local ok, result = sendAkuChatMessage(message)
+        sendStatus.Text = ok and "Message sent" or ("Not sent: " .. tostring(result))
+        if ok then clearOnNextFocus = true end
+        task.delay(2, function()
+            sending = false
+            if sendButton and sendButton.Parent then sendButton.Text = "Send Message" end
+            if sendStatus and sendStatus.Parent and ok then sendStatus.Text = "Ready" end
+        end)
+    end
+    sendButton.MouseButton1Click:Connect(sendMessage)
+
+    local sendBind = { key = nil, down = sendMessage }
+    function sendBind.refresh()
+        sendKeyButton.Text = sendBind.key and ("[" .. sendBind.key.Name .. "]") or "[None]"
+    end
+    sendKeyButton.MouseButton1Click:Connect(function()
+        if listening then listening.refresh() end
+        listening = sendBind
+        sendKeyButton.Text = "[...]"
+    end)
+    sendKeyButton.MouseButton2Click:Connect(function()
+        sendBind.key = nil
+        sendBind.refresh()
+    end)
+    table.insert(binds, sendBind)
 end
 
 -- HP / WS / JP
@@ -3222,6 +3752,8 @@ do
 	commands.anim = function() if _G.AKU_ANIM then _G.AKU_ANIM.toggleGui() end end
 	commands.animationpack = commands.anim
 	commands.emote = function(q) ensureEmotesLoaded(q, false) end
+	commands.emoteloader = function() if _G.AKU_EMOTE_LOADER then _G.AKU_EMOTE_LOADER.toggle() end end
+	commands.el = commands.emoteloader
 	local function leaveGame()
 		pcall(function() player:Kick("You left the game.") end)
 		doUnload()
@@ -3231,7 +3763,7 @@ do
 
 	for _, n in ipairs({ "unvu", "unc", "re", "rj", "cord", "cordinate", "coordinate",
 		"coordinates", "coords", "iy", "dex", "mdex", "fly", "sfly",
-		"anim", "animationpack", "leave", "exit" }) do
+		"anim", "animationpack", "emoteloader", "el", "leave", "exit" }) do
 		noArgs[n] = true
 	end
 
@@ -3294,6 +3826,9 @@ do
 			return true
 		elseif prefix(body, {"animationpack", "anim"}) then
 			if _G.AKU_ANIM then _G.AKU_ANIM.toggleGui() end
+			return true
+		elseif prefix(body, {"emoteloader", "el"}) then
+			if _G.AKU_EMOTE_LOADER then _G.AKU_EMOTE_LOADER.toggle() end
 			return true
 		elseif prefix(body, {"emotes"}) then
 			toggleEmotesMenu(); return true
@@ -3383,6 +3918,7 @@ do
 	row("Quick Chat panel  (type message + Send; 2s cooldown)")
 	row("!unblock playername")
 	row("!emote name")
+	row("!emoteloader / !el  (open Emote Loader)")
 	row("!c name / !vu name")
 	row("!cord / !cordinate")
 	row("!delete / !dlt / !hd / !hide name")
